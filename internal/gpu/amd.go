@@ -55,6 +55,24 @@ func (v *amdSmiInt) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// amdSmiReading is one amd-smi measurement, normally {"value": 42, "unit": "C"}.
+// A sensor the card lacks is reported as the bare string "N/A" in place of the
+// whole object, which must read as 0 rather than fail the document.
+type amdSmiReading struct {
+	Value amdSmiInt
+}
+
+func (r *amdSmiReading) UnmarshalJSON(data []byte) error {
+	var obj struct {
+		Value amdSmiInt `json:"value"`
+	}
+	if err := json.Unmarshal(data, &obj); err != nil {
+		obj.Value = 0
+	}
+	r.Value = obj.Value
+	return nil
+}
+
 func (p AMDProvider) queryModern(runCmd base.RunCmdFunc) ([]base.Device, error) {
 	staticOutput, err := runCmd("amd-smi static --json 2>/dev/null")
 	if err != nil {
@@ -85,27 +103,18 @@ func (p AMDProvider) queryModern(runCmd base.RunCmdFunc) ([]base.Device, error) 
 		GPUData []struct {
 			GPU   int `json:"gpu"`
 			Usage struct {
-				GFXActivity struct {
-					Value amdSmiInt `json:"value"`
-				} `json:"gfx_activity"`
+				GFXActivity amdSmiReading `json:"gfx_activity"`
 			} `json:"usage"`
 			Power struct {
-				SocketPower struct {
-					Value amdSmiInt `json:"value"`
-				} `json:"socket_power"`
+				SocketPower amdSmiReading `json:"socket_power"`
 			} `json:"power"`
 			Temperature struct {
-				Hotspot struct {
-					Value amdSmiInt `json:"value"`
-				} `json:"hotspot"`
+				Edge    amdSmiReading `json:"edge"`
+				Hotspot amdSmiReading `json:"hotspot"`
 			} `json:"temperature"`
 			MemUsage struct {
-				TotalVRAM struct {
-					Value amdSmiInt `json:"value"`
-				} `json:"total_vram"`
-				UsedVRAM struct {
-					Value amdSmiInt `json:"value"`
-				} `json:"used_vram"`
+				TotalVRAM amdSmiReading `json:"total_vram"`
+				UsedVRAM  amdSmiReading `json:"used_vram"`
 			} `json:"mem_usage"`
 		} `json:"gpu_data"`
 	}
@@ -125,6 +134,13 @@ func (p AMDProvider) queryModern(runCmd base.RunCmdFunc) ([]base.Device, error) 
 		}
 		metrics := metricsData.GPUData[i]
 
+		// Hotspot (junction) is the number that matters; cards without that
+		// sensor (APUs) report only edge.
+		temp := metrics.Temperature.Hotspot.Value
+		if temp == 0 {
+			temp = metrics.Temperature.Edge.Value
+		}
+
 		device := base.Device{
 			Index:       static.GPU,
 			Name:        static.ASIC.MarketName,
@@ -132,7 +148,7 @@ func (p AMDProvider) queryModern(runCmd base.RunCmdFunc) ([]base.Device, error) 
 			VRAMUsed:    int(metrics.MemUsage.UsedVRAM.Value),
 			Utilization: int(metrics.Usage.GFXActivity.Value),
 			PowerDraw:   int(metrics.Power.SocketPower.Value),
-			Temperature: int(metrics.Temperature.Hotspot.Value),
+			Temperature: int(temp),
 			Vendor:      "amd",
 		}
 		devices = append(devices, device)

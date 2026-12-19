@@ -25,10 +25,10 @@ const (
 	nvidiaPCIVendor = "10de"
 )
 
-// pciProbeCommand reads, in one round trip, the sysfs attributes worth showing
+// PCIProbeCommand reads, in one round trip, the sysfs attributes worth showing
 // for cards this provider covers. The clock paths cover i915 (gt_*), newer i915
 // (gt/gt0/rps_*) and xe (tile0/gt0/freq0).
-const pciProbeCommand = "sh -c 'grep -H . " +
+const PCIProbeCommand = "sh -c 'grep -H . " +
 	"/sys/class/drm/card*/device/vendor " +
 	"/sys/class/drm/card*/device/uevent " +
 	"/sys/class/drm/card*/device/hwmon/hwmon*/temp1_input " +
@@ -63,7 +63,7 @@ func (p PCIProvider) Query(runCmd base.RunCmdFunc) ([]base.Device, error) {
 	displays := lspciDisplays(runCmd)
 
 	var cards []drmCard
-	if out, err := runCmd(pciProbeCommand); err == nil {
+	if out, err := runCmd(PCIProbeCommand); err == nil {
 		cards = parseDRMCards(out)
 	}
 	bySlot := map[string]drmCard{}

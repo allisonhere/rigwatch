@@ -12,6 +12,10 @@ import (
 
 const quadPageSize = 4
 
+// dialStripMinRows is the shortest tile body that leads with the dial strip.
+// Below it the strip would crowd out the panels it summarizes.
+const dialStripMinRows = 22
+
 func (m Model) renderQuad() string {
 	var b strings.Builder
 
@@ -20,21 +24,24 @@ func (m Model) renderQuad() string {
 	m.quadPage = clampInt(m.quadPage, 0, layout.Pages-1)
 	m.quadFocus = clampInt(m.quadFocus, 0, max(0, layout.End-layout.Start-1))
 
-	pageHint := ""
+	hero := heroInfo{
+		Stats: []string{
+			"v" + internal.ShortVersion(),
+			"refreshed " + time.Now().Format("15:04:05"),
+			"interval " + formatInterval(m.updateInterval),
+		},
+		Status: m.quadStatus,
+	}
 	if layout.Pages > 1 {
-		pageHint = fmt.Sprintf("  •  page %d/%d  •  n/p page", m.quadPage+1, layout.Pages)
+		hero.Stats = append(hero.Stats, fmt.Sprintf("page %d/%d", m.quadPage+1, layout.Pages))
+		hero.Keys = append(hero.Keys, keyHint{Key: "n/p", Label: "page"})
 	}
-	statusHint := ""
-	if m.quadStatus != "" {
-		statusHint = "  •  " + m.quadStatus
-	}
-	subtitle := fmt.Sprintf("v%s  •  refreshed %s  •  interval %s%s  •  %s  •  q quit%s",
-		internal.ShortVersion(), time.Now().Format("15:04:05"), formatInterval(m.updateInterval), pageHint, m.renderQuadToolbar(), statusHint)
+	hero.Keys = append(append(hero.Keys, m.quadToolbarKeys()...), keyHint{Key: "q", Label: "quit"})
 	gridTitle := "COMMAND CENTER // GRID"
 	if m.gridTilesPerPage <= 2 {
 		gridTitle = "COMMAND CENTER // DUAL"
 	}
-	b.WriteString(renderHeroHeader(gridTitle, subtitle, m.width, m.animationFrame))
+	b.WriteString(renderHeroHeader(gridTitle, hero, m.width, m.animationFrame))
 	b.WriteString("\n\n")
 
 	for row := 0; row < layout.Rows; row++ {
@@ -54,7 +61,7 @@ func (m Model) renderQuad() string {
 		b.WriteString("\n")
 	}
 
-	return b.String()
+	return clampToHeight(strings.TrimRight(b.String(), "\n"), m.height)
 }
 
 func joinPaneRows(cells []string, columns int) string {
@@ -116,18 +123,45 @@ func (m Model) renderHostPane(host internal.SSHHost, width, maxBodyLines int, fo
 		body = fmt.Sprintf("%s\n%s", mutedStyle.Render("awaiting telemetry"), renderSignalBar(width-4, m.animationFrame+len(host.Name)))
 	} else {
 		history := m.metricHistories[host.Name]
-		body = m.renderHostThemed(host.Name, func() string {
-			grid := renderMetricsGrid(sysInfo, history, width-2, extended)
-			headline := m.renderHeadline(host.Name, sysInfo, width-2)
-			if headline == "" {
-				return grid
+		// An unreachable host's last sample is stale, so it is drawn dimmed
+		// inside its alarm-colored frame.
+		bodyTheme := theme
+		if _, offline := m.hostOffline(host.Name); offline {
+			bodyTheme = calmTheme(m.baseThemeForHost(host.Name))
+		}
+		body = renderWithTheme(bodyTheme, func() string {
+			// The single-host view leads with a strip of dials when the style
+			// draws them and the terminal can spare their rows; otherwise, as
+			// on a tile, the lead is the one reading that needs attention.
+			dials := extended && activeStyle.Rich && m.headlineMode() == HeadlineLarge && maxBodyLines >= dialStripMinRows
+			headline := ""
+			headlineRows := 0
+			if dials {
+				headlineRows = dialRows
+			} else if headline = m.renderHeadline(host.Name, sysInfo, width-2); headline != "" {
+				headlineRows = countRenderedLines(headline)
 			}
-			// The headline costs four rows, and it always gets them. Deciding per
+			// The headline costs its rows, and it always gets them. Deciding per
 			// pane whether they fit made the grid inconsistent: hosts with more
 			// GPUs or disks build a taller grid, so on one screen some tiles
 			// carried a big number and others did not, which is precisely the
 			// scan the headline exists to serve. Uniform beats complete — the
-			// grid absorbs the truncation instead.
+			// grid absorbs the loss instead, a whole panel at a time.
+			budget := maxBodyLines
+			if headlineRows > 0 {
+				budget -= headlineRows + 1
+			}
+			grid := strings.TrimRight(renderMetricsGridFit(sysInfo, history, width-2, extended, max(1, budget)), "\n")
+			if dials {
+				gridWidth := 0
+				for _, line := range strings.Split(grid, "\n") {
+					gridWidth = max(gridWidth, lipgloss.Width(line))
+				}
+				headline = renderDialStrip(sysInfo, gridWidth)
+			}
+			if headline == "" {
+				return grid
+			}
 			return headline + "\n\n" + grid
 		})
 		// The metric grid uses capped card widths, so on a wide pane it can be

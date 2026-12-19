@@ -36,6 +36,8 @@ type Model struct {
 	spinner           spinner.Model
 	spinnerRunning    bool
 	clients           map[string]*internal.SSHClient
+	redialing         map[string]bool // offline hosts with a reconnect in flight
+	polling           bool            // the metric poll loop has been started
 	sysInfos          map[string]*internal.SystemInfo
 	lastUpdates       map[string]time.Time
 	updateInterval    time.Duration
@@ -121,6 +123,8 @@ type metricHistory struct {
 	RAM     []float64
 	Temp    []float64
 	Network []float64
+	NetRX   []float64            // total receive rate, bytes/s
+	NetTX   []float64            // total transmit rate, bytes/s
 	Fans    map[string][]float64 // RPM history keyed by fan name
 
 	// Insights are the derived findings (throttling, forecasts) for the latest
@@ -135,8 +139,11 @@ type AnimationTickMsg time.Time
 type UpdateCheckMsg internal.UpdateInfo
 type SystemInfoMsg struct {
 	hostName string
-	info     *internal.SystemInfo
-	err      error
+	// client is the connection the sample was taken over, so a result that
+	// outlived its connection can be told apart from a current one.
+	client *internal.SSHClient
+	info   *internal.SystemInfo
+	err    error
 }
 
 type ConnectedMsg struct {
@@ -217,12 +224,7 @@ func InitialModel(hosts []internal.SSHHost, updateInterval time.Duration) Model 
 	for i, h := range hosts {
 		items[i] = hostItem{host: h, selected: false}
 	}
-
-	delegate := list.NewDefaultDelegate()
-	l := list.New(items, delegate, 0, 0)
-	l.Title = "Select SSH Hosts to Monitor (Space to select, Enter to confirm)"
-	l.SetShowStatusBar(false)
-	l.SetFilteringEnabled(true)
+	l := newHostList(items)
 
 	s := spinner.New()
 	s.Spinner = spinner.Dot
@@ -267,12 +269,7 @@ func InitialModelWithHosts(allHosts []internal.SSHHost, selectedHosts []internal
 	for i, h := range allHosts {
 		items[i] = hostItem{host: h, selected: selectedMap[h.Name]}
 	}
-
-	delegate := list.NewDefaultDelegate()
-	l := list.New(items, delegate, 0, 0)
-	l.Title = "Select SSH Hosts to Monitor (Space to select, Enter to confirm)"
-	l.SetShowStatusBar(false)
-	l.SetFilteringEnabled(true)
+	l := newHostList(items)
 
 	s := spinner.New()
 	s.Spinner = spinner.Dot

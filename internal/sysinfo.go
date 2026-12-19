@@ -227,11 +227,15 @@ func parseUptime(output string) time.Duration {
 func getCPUInfo(client *SSHClient, top string) (CPUInfo, error) {
 	info := CPUInfo{}
 
-	output, err := client.ExecuteCommand("lscpu | grep -E 'Model name|CPU\\(s\\):'")
+	// LC_ALL=C here and for free below: both tools translate the row labels
+	// being matched ("Modellname:", "Speicher:", "内存：").
+	output, err := client.ExecuteCommand("env LC_ALL=C lscpu | grep -E 'Model name|CPU\\(s\\):'")
 	if err == nil {
 		lines := strings.Split(output, "\n")
 		for _, line := range lines {
-			if strings.Contains(line, "Model name:") {
+			// lscpu indents "Model name:" and, when run as root, follows it with
+			// "BIOS Model name:" (the DMI string, e.g. "pc-q35-7.2  CPU @ 2.0GHz").
+			if strings.HasPrefix(strings.TrimSpace(line), "Model name:") {
 				parts := strings.SplitN(line, ":", 2)
 				if len(parts) == 2 {
 					info.Model = strings.TrimSpace(parts[1])
@@ -250,7 +254,9 @@ func getCPUInfo(client *SSHClient, top string) (CPUInfo, error) {
 		// top's first sample is an average since boot, not current load, so take
 		// two and let parseTopCPUUsage keep only the last (a real one-second
 		// interval).
-		output, _ = client.ExecuteCommand("env LC_ALL=C top -bn2 -d 1 -1 | grep -E '^(%Cpu|CPU:)'")
+		// -w 512: at the default 80 columns procps-ng cuts the second core off
+		// each two-abreast row.
+		output, _ = client.ExecuteCommand("env LC_ALL=C top -bn2 -d 1 -1 -w 512 | grep -E '^(%Cpu|CPU:)'")
 	}
 	if output != "" {
 		usage, cores := parseTopCPUUsage(output)
@@ -277,35 +283,42 @@ func parseTopCPUUsage(output string) (float64, []CPUCoreInfo) {
 	sawAggregate := false
 	seenCores := map[int]bool{}
 
-	for _, line := range strings.Split(output, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-
-		usage, ok := parseCPUUsageLine(line)
-		if !ok {
-			continue
-		}
-
-		if strings.HasPrefix(line, "%Cpu(s)") || strings.HasPrefix(line, "CPU:") {
-			if sawAggregate {
-				cores, seenCores = nil, map[int]bool{} // a new iteration begins
+	for _, row := range strings.Split(output, "\n") {
+		// procps-ng 4 prints the per-core rows two abreast
+		// ("%Cpu0 : ... st   %Cpu1 : ... st"), so a row may hold several CPUs.
+		for i, line := range strings.Split(row, "%Cpu") {
+			if i > 0 {
+				line = "%Cpu" + line
 			}
-			sawAggregate = true
-			aggregate = usage
-			continue
-		}
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
 
-		if strings.HasPrefix(line, "%Cpu") {
-			label := strings.TrimPrefix(strings.Fields(line)[0], "%Cpu")
-			label = strings.TrimSuffix(label, ":")
-			if idx, err := strconv.Atoi(label); err == nil {
-				if seenCores[idx] { // per-core mode has no aggregate line; a repeat marks a new iteration
-					cores, seenCores, aggregate = nil, map[int]bool{}, 0
+			usage, ok := parseCPUUsageLine(line)
+			if !ok {
+				continue
+			}
+
+			if strings.HasPrefix(line, "%Cpu(s)") || strings.HasPrefix(line, "CPU:") {
+				if sawAggregate {
+					cores, seenCores = nil, map[int]bool{} // a new iteration begins
 				}
-				seenCores[idx] = true
-				cores = append(cores, CPUCoreInfo{Index: idx, UsagePercent: usage})
+				sawAggregate = true
+				aggregate = usage
+				continue
+			}
+
+			if strings.HasPrefix(line, "%Cpu") {
+				label := strings.TrimPrefix(strings.Fields(line)[0], "%Cpu")
+				label = strings.TrimSuffix(label, ":")
+				if idx, err := strconv.Atoi(label); err == nil {
+					if seenCores[idx] { // per-core mode has no aggregate line; a repeat marks a new iteration
+						cores, seenCores, aggregate = nil, map[int]bool{}, 0
+					}
+					seenCores[idx] = true
+					cores = append(cores, CPUCoreInfo{Index: idx, UsagePercent: usage})
+				}
 			}
 		}
 	}
@@ -360,7 +373,9 @@ func clampPercent(v float64) float64 {
 }
 
 func parseCPUUsageLine(line string) (float64, bool) {
-	fields := strings.Fields(strings.ReplaceAll(line, ",", ""))
+	// top pads values to five columns, so a full 100.0 touches the comma before
+	// it ("0.0 ni,100.0 id"); the comma has to become a space, not vanish.
+	fields := strings.Fields(strings.ReplaceAll(line, ",", " "))
 	for i, field := range fields {
 		label := strings.TrimSuffix(field, ":")
 		if label != "id" && label != "idle" {
@@ -465,7 +480,7 @@ func parseCPUFreq(output string) (curMHz, maxMHz int) {
 func getRAMInfo(client *SSHClient) (RAMInfo, error) {
 	info := RAMInfo{}
 
-	output, err := client.ExecuteCommand("free -m | grep Mem:")
+	output, err := client.ExecuteCommand("env LC_ALL=C free -m | grep Mem:")
 	if err != nil {
 		return info, err
 	}
@@ -488,7 +503,9 @@ func getRAMInfo(client *SSHClient) (RAMInfo, error) {
 }
 
 func getDiskInfo(client *SSHClient) ([]DiskInfo, error) {
-	output, err := client.ExecuteCommand("df -kP | grep -E '^/dev/'")
+	// grep exits non-zero when no /dev/ filesystem is mounted (an LXC guest on a
+	// ZFS dataset); that is a host with no disks to list, not a failed poll.
+	output, err := client.ExecuteCommand("df -kP | grep -E '^/dev/' || true")
 	if err != nil {
 		return nil, err
 	}
@@ -561,10 +578,17 @@ func humanKiB(kib uint64) string {
 		v /= 1024
 		i++
 	}
-	if v < 10 && i > 0 {
-		return fmt.Sprintf("%.1f%s", math.Ceil(v*10)/10, units[i])
+	if i > 0 {
+		// 9.96 rounds up to 10, which df prints as "10G", not "10.0G".
+		if r := math.Ceil(v*10) / 10; r < 10 {
+			return fmt.Sprintf("%.1f%s", r, units[i])
+		}
 	}
-	return fmt.Sprintf("%.0f%s", math.Ceil(v), units[i])
+	r := math.Ceil(v)
+	if r >= 1024 && i < len(units)-1 {
+		return "1.0" + units[i+1] // rounding up crossed into the next unit
+	}
+	return fmt.Sprintf("%.0f%s", r, units[i])
 }
 
 func getTemperatureInfo(client *SSHClient) ([]TemperatureInfo, error) {
@@ -753,7 +777,7 @@ func parseThermalZones(output string) []TemperatureInfo {
 			if err != nil {
 				continue
 			}
-			if raw > 1000 {
+			if raw > 1000 || raw < -1000 { // millidegrees, below zero too
 				raw = raw / 1000
 			}
 			data.celsius = raw
@@ -883,7 +907,10 @@ func isVirtualNetworkInterface(name string) bool {
 	return false
 }
 
-func computeNetworkRates(previous []NetworkInfo, current []NetworkInfo, elapsedSeconds float64) []NetworkInfo {
+// ComputeNetworkRates fills RXBps/TXBps (bytes per second) on current from the
+// counter deltas against previous. An interface that is new, or whose counters
+// went backwards (reset or wrap), keeps a rate of 0 for this sample.
+func ComputeNetworkRates(previous []NetworkInfo, current []NetworkInfo, elapsedSeconds float64) []NetworkInfo {
 	if elapsedSeconds <= 0 {
 		return current
 	}
@@ -1015,7 +1042,7 @@ func parseTopProcesses(output string, limit int) []ProcessInfo {
 
 func getSwapInfo(client *SSHClient) (SwapInfo, error) {
 	info := SwapInfo{}
-	output, err := client.ExecuteCommand("free -m | grep -i Swap:")
+	output, err := client.ExecuteCommand("env LC_ALL=C free -m | grep -i Swap:")
 	if err != nil {
 		return info, err
 	}

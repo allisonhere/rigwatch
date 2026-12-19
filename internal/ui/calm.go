@@ -42,6 +42,7 @@ func calmTheme(theme Theme) Theme {
 	theme.FocusColor = dim(theme.FocusColor)
 	theme.CoolRamp = dimRamp(theme.CoolRamp)
 	theme.HeatRamp = dimRamp(theme.HeatRamp)
+	theme.Spectrum = dimRamp(theme.Spectrum)
 	return theme
 }
 

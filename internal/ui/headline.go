@@ -105,15 +105,20 @@ func renderBigInt(n int, style lipgloss.Style) [3]string {
 	return rows
 }
 
+// headlineMode is the configured headline size, large when unset.
+func (m Model) headlineMode() string {
+	if m.settings.HeadlineMode == "" {
+		return HeadlineLarge
+	}
+	return m.settings.HeadlineMode
+}
+
 // renderHeadline returns the headline block for a tile: three rows of block
 // digits under HeadlineLarge, a single line under HeadlineCompact, or an empty
 // string under HeadlineOff, without telemetry, or on a tile too narrow to carry
 // the chosen size.
 func (m Model) renderHeadline(hostName string, info *internal.SystemInfo, width int) string {
-	mode := m.settings.HeadlineMode
-	if mode == "" {
-		mode = HeadlineLarge
-	}
+	mode := m.headlineMode()
 	if mode == HeadlineOff {
 		return ""
 	}

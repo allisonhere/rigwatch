@@ -70,7 +70,7 @@ The tool will:
 - Press `g` to open the quad view, with up to four large host panes per page
 - In quad view, press `Tab` / `Shift+Tab` to focus a pane and `[` / `]` to cycle that host's theme
 - Press `s` to exit the dashboard and drop into an interactive SSH shell with the current host
-- All connections remain active - no need to reconnect!
+- All connections remain active - no need to reconnect! A host that stops answering is marked `OFFLINE` on its tile, its last readings are dimmed, and rigwatch redials it on every refresh until it is back.
 
 ### Configuration
 
@@ -101,6 +101,12 @@ rigwatch
 - `[` / `]` - Cycle the focused host's theme in quad view
 - `s` - Exit and SSH into current host
 - `c` - Add hosts (from dashboard, returns to host selection)
+- `v` - Display-mode picker (single, dual, grid, overview)
+- `y` - Cycle the style (`aurora`, `classic`, `drift`)
+- `e` - Event timeline
+- `z` - Calm mode
+- `/` - Filter the host list
+- `?` - Help
 
 **Reading the dashboard:**
 
@@ -108,14 +114,19 @@ Color is tied to your configured thresholds, not to decoration:
 
 - **Bar color encodes the value, not the bar's length.** A bar is green while the metric is below its warn level, amber past warn, and red past crit — so a long-but-nominal bar stays green and a short critical one still reads red.
 - **Panel borders carry severity.** A panel with a metric past warn turns amber and is marked `▲`; past crit it turns red, is marked `■`, and pulses. Everything else stays in the theme's border color, so the one panel worth looking at is the one that stands out.
-- **Trends are braille sparklines**, packing two samples per character. Points that crossed warn/crit stay amber/red at the moment in time they happened, so a past spike is still visible after the metric recovers. The single-host view draws them two rows tall for full vertical resolution; the grid keeps them to one row.
-- **Each tile leads with its worst reading rendered large**, so a wall of panes is scannable without reading the small type.
+- **Trends are braille graphs**, packing two samples per character. In the `aurora` style they are area graphs colored by height: each cell takes the color of the level it sits at, so a spike is green at its foot and amber or red where it crossed warn or crit, and stays that way after the metric recovers. The single-host view grows them with the terminal (up to six rows); the grid keeps them to one row. In `classic` and `drift` they are sparklines whose warn/crit points are colored at the moment they happened.
+- **Gauges show the distance to trouble.** In `aurora` the warn and crit levels are notched into each gauge's empty track in their own colors.
+- **Each tile leads with its worst reading rendered large**, so a wall of panes is scannable without reading the small type. In `aurora` the single-host view leads with a strip of dials instead (CPU, GPU, VRAM, RAM, hottest sensor, fullest disk, swap); each dial's arc is the same green-to-red scale, lit up to the reading.
+- **The header wave follows load.** In `aurora` it is a ripple while the selected hosts are idle and a swell when their CPUs are busy.
 
-Thresholds are configurable per metric from the settings screen (`o` from the host list). Background fills and the critical pulse require a truecolor terminal and are skipped automatically on 256-color terminals.
+Thresholds are configurable per metric from the settings screen (`o` from the host list); leave a pair blank to switch that metric's alerts off. Gradients, background fills and the critical pulse require a truecolor terminal and degrade automatically on 256-color terminals.
 
-**Themes:**
+**Styles and themes:**
 
-Rigwatch includes per-host themes. The default theme is `rigwatch`, which preserves the original look. In quad view, focus a pane with `Tab` and cycle that host's theme with `[` / `]`. Choices are saved to your user config directory at `rigwatch/themes.json` and follow the SSH host alias across solo, overview, and quad views.
+A style decides how things are drawn; a theme decides their colors. Any theme works under any style.
+
+- **Styles** — `aurora` (the default: gradient frames, dials, area graphs, a mirrored network graph, a per-core equalizer), `classic` (boxed neon panels) and `drift` (flat sections, thin gauges). Press `y` on any dashboard screen to cycle them, or pick one in Settings. Each style brings its own palette along (`borealis`, `rigwatch`, `mar`) unless you have chosen a different theme yourself.
+- **Themes** — the default is `borealis`; `rigwatch` is the original palette. Set the default in Settings. Themes are also per host: in quad view, focus a pane with `Tab` and cycle that host's theme with `[` / `]`. Choices are saved to your user config directory at `rigwatch/themes.json` and follow the SSH host alias across solo, overview, and quad views.
 
 ## Insights, timeline and calm mode
 

@@ -85,6 +85,7 @@ func DefaultSettings() Settings {
 	return Settings{
 		Interval:                 0, // 0 => caller's built-in default
 		DefaultTheme:             defaultThemeName,
+		Style:                    defaultStyleName,
 		Thresholds:               DefaultThresholds(),
 		HeadlineMode:             HeadlineLarge,
 		ShowExtendedPanels:       true,
@@ -105,8 +106,8 @@ func settingsPath() (string, error) {
 }
 
 // LoadSettings reads the persisted settings, falling back to DefaultSettings when
-// the file is missing. Any threshold left zero in the file is backfilled from the
-// defaults so a hand-edited partial file still alerts on the standard metrics.
+// the file is missing. The file is decoded over the defaults, so a hand-edited
+// partial file still alerts on the metrics it does not mention.
 func LoadSettings() (Settings, error) {
 	path, err := settingsPath()
 	if err != nil {
@@ -162,18 +163,7 @@ func (s *Settings) normalize() {
 	if s.UpdateCheckIntervalHours <= 0 {
 		s.UpdateCheckIntervalHours = 24
 	}
-	def := DefaultThresholds()
-	fillThreshold(&s.Thresholds.CPUPct, def.CPUPct)
-	fillThreshold(&s.Thresholds.RAMPct, def.RAMPct)
-	fillThreshold(&s.Thresholds.SwapPct, def.SwapPct)
-	fillThreshold(&s.Thresholds.DiskPct, def.DiskPct)
-	fillThreshold(&s.Thresholds.TempC, def.TempC)
-	fillThreshold(&s.Thresholds.GPUTempC, def.GPUTempC)
-	// GPUPct intentionally not backfilled: its default is off (0/0).
-}
-
-func fillThreshold(t *Threshold, def Threshold) {
-	if t.Warn == 0 && t.Crit == 0 {
-		*t = def
-	}
+	// Thresholds are deliberately left alone: a 0/0 pair is how a metric's
+	// alerting is switched off, and backfilling it here silently re-enabled
+	// every alert the settings screen had just disabled.
 }

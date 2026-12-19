@@ -46,6 +46,25 @@ func (m Model) startConnectFlow() (Model, tea.Cmd) {
 // for a fresh session or the dashboard when adding hosts to a live one.
 func (m Model) beginConnect() (Model, tea.Cmd) {
 	m.failedHosts = make(map[string]error)
+
+	// Hosts dropped from the selection are disconnected, and the single-host
+	// view's index is pulled back inside what is left. It used to keep pointing
+	// past the end, which hung the dashboard on the connecting screen and
+	// crashed the shell shortcut.
+	selected := make(map[string]bool, len(m.selectedHosts))
+	for _, host := range m.selectedHosts {
+		selected[host.Name] = true
+	}
+	for name, client := range m.clients {
+		if !selected[name] {
+			if client != nil {
+				_ = client.Close()
+			}
+			delete(m.clients, name)
+		}
+	}
+	m.clampHostIndex()
+
 	if len(m.clients) > 0 {
 		m.screen = ScreenDashboard
 		if cmd := m.connectNewHosts(); cmd != nil {

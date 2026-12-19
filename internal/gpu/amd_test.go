@@ -257,3 +257,42 @@ func TestAMDClocksThrottleInference(t *testing.T) {
 		t.Fatalf("idle card flagged as throttled: %v", idle.Throttle)
 	}
 }
+
+// Trimmed from amd-smi 27.2 on a Strix Halo APU: a sensor the card lacks is the
+// bare string "N/A" where a {"value", "unit"} object would be.
+func TestAMDSmiTreatsNASensorsAsMissing(t *testing.T) {
+	const static = `{"gpu_data":[{"gpu":0,"asic":{"market_name":"AMD Radeon 8060S Graphics","asic_serial":"N/A"},
+"vram":{"type":"LPDDR5","vendor":"UNKNOWN","size":{"value":8192,"unit":"MB"},"bit_width":256,"max_bandwidth":{"value":"N/A","unit":"GB/s"}}}]}`
+	const metric = `{"gpu_data":[{"gpu":0,
+"usage":{"gfx_activity":{"value":3,"unit":"%"},"umc_activity":"N/A","mm_activity":"N/A"},
+"power":{"socket_power":{"value":19,"unit":"W"},"gfx_voltage":"N/A","throttle_status":"N/A"},
+"temperature":{"edge":{"value":42,"unit":"C"},"hotspot":"N/A","mem":"N/A"},
+"mem_usage":{"total_vram":{"value":8192,"unit":"MB"},"used_vram":{"value":8170,"unit":"MB"},"free_vram":{"value":22,"unit":"MB"}}}]}`
+
+	devices, err := AMDProvider{}.Query(func(cmd string) (string, error) {
+		switch {
+		case cmd == "which amd-smi":
+			return "/opt/rocm/bin/amd-smi", nil
+		case strings.HasPrefix(cmd, "amd-smi static"):
+			return static, nil
+		case strings.HasPrefix(cmd, "amd-smi metric"):
+			return metric, nil
+		default:
+			return "", fmt.Errorf("unexpected command: %s", cmd)
+		}
+	})
+	if err != nil {
+		t.Fatalf("Query returned error: %v", err)
+	}
+	if len(devices) != 1 {
+		t.Fatalf("devices = %+v, want 1", devices)
+	}
+	d := devices[0]
+	if d.Name != "AMD Radeon 8060S Graphics" || d.Utilization != 3 || d.PowerDraw != 19 || d.VRAMTotal != 8192 || d.VRAMUsed != 8170 {
+		t.Errorf("device = %+v", d)
+	}
+	// No hotspot sensor on this card: the edge reading is the temperature.
+	if d.Temperature != 42 {
+		t.Errorf("Temperature = %d, want 42 (edge)", d.Temperature)
+	}
+}

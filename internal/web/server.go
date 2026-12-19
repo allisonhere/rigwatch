@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"html/template"
 	"log"
+	"net"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -105,8 +108,8 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/settings", s.handleSettings)
 	mux.HandleFunc("/", s.handleDashboard)
 
-	addr := fmt.Sprintf("%s:%d", s.bind, s.port)
-	if s.bind == "0.0.0.0" {
+	addr, allInterfaces := s.listenAddr()
+	if allInterfaces {
 		// The API is unauthenticated and exposes process lists.
 		log.Printf("WARNING: rigwatch web server on %s (all interfaces, no auth) — use --bind 127.0.0.1 unless remote access is intended", addr)
 	} else {
@@ -118,6 +121,15 @@ func (s *Server) Start() error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return srv.ListenAndServe()
+}
+
+// listenAddr returns the address to listen on and whether it exposes the server
+// on every interface. IPv6 literals ("::1", "::") need brackets in a host:port
+// address; an already bracketed "[::1]" is accepted too.
+func (s *Server) listenAddr() (string, bool) {
+	host := strings.TrimSuffix(strings.TrimPrefix(s.bind, "["), "]")
+	ip := net.ParseIP(host)
+	return net.JoinHostPort(host, strconv.Itoa(s.port)), ip != nil && ip.IsUnspecified()
 }
 
 // handleSettings serves the same thresholds that drive TUI alerting, so the
@@ -221,9 +233,7 @@ func (s *Server) collectOne(host internal.SSHHost) {
 		return
 	}
 
-	st.info = info
-	st.err = nil
-	st.updated = time.Now()
+	st.setSample(info, time.Now())
 
 	// Update history
 	if st.history.CPU == nil {
@@ -283,6 +293,18 @@ func (s *Server) collectOne(host internal.SSHHost) {
 	st.history.Network = appendSample(st.history.Network, netPercent)
 }
 
+// setSample publishes a successful collection. GatherSystemInfo reports only the
+// cumulative interface byte counters, so the transfer rates are derived here
+// from the previous sample, as the TUI does for its own.
+func (st *hostState) setSample(info *internal.SystemInfo, now time.Time) {
+	if st.info != nil {
+		info.Network = internal.ComputeNetworkRates(st.info.Network, info.Network, now.Sub(st.updated).Seconds())
+	}
+	st.info = info
+	st.err = nil
+	st.updated = now
+}
+
 func appendSample(samples []float64, sample float64) []float64 {
 	samples = append(samples, sample)
 	if len(samples) > historyLimit {
@@ -292,9 +314,11 @@ func appendSample(samples []float64, sample float64) []float64 {
 }
 
 func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request) {
+	// Only the snapshot is taken under the lock. Writing the response while
+	// holding it would let one stalled client block every collector, and then
+	// every other request queued behind them. What the snapshot references is
+	// never modified after it is published, so it is safe to encode unlocked.
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-
 	snapshots := make([]HostSnapshot, 0, len(s.hosts))
 	for _, host := range s.hosts {
 		st := s.states[host.Name]
@@ -320,6 +344,7 @@ func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request) {
 		}
 		snapshots = append(snapshots, snap)
 	}
+	s.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(snapshots); err != nil {

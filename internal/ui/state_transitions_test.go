@@ -50,9 +50,16 @@ func TestConnectingTelemetryLandsOnRequestedScreen(t *testing.T) {
 	m := InitialModelWithHosts(hosts, hosts, time.Second)
 	m.screen = ScreenConnecting
 	m.postConnectScreen = ScreenQuad
-	m.clients["alpha"] = &internal.SSHClient{}
 
-	updated, cmd := m.Update(SystemInfoMsg{
+	// The poll loop starts with the first connection, so a first sample that
+	// fails is retried instead of leaving the connecting screen up forever.
+	updated, cmd := m.Update(ConnectedMsg{hostName: "alpha", client: &internal.SSHClient{}})
+	m = updated.(Model)
+	if cmd == nil || !m.polling {
+		t.Fatalf("expected the first connection to sample the host and start the poll loop")
+	}
+
+	updated, _ = m.Update(SystemInfoMsg{
 		hostName: "alpha",
 		info:     &internal.SystemInfo{CPU: internal.CPUInfo{UsagePercent: 42}},
 	})
@@ -62,8 +69,5 @@ func TestConnectingTelemetryLandsOnRequestedScreen(t *testing.T) {
 	}
 	if m.sysInfos["alpha"] == nil {
 		t.Fatalf("telemetry was not stored")
-	}
-	if cmd == nil {
-		t.Fatalf("expected telemetry handoff to schedule metric tick")
 	}
 }

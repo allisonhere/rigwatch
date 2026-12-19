@@ -1,7 +1,5 @@
 package ui
 
-import "strings"
-
 // headerAction is one focusable item in the grid's header toolbar. Enter on a
 // focused item runs apply (the same effect as its shortcut key).
 type headerAction struct {
@@ -87,17 +85,12 @@ func (m *Model) resetGridFocus() {
 	m.headerFocus = -1
 }
 
-// renderQuadToolbar renders the header actions, highlighting the focused one.
-func (m Model) renderQuadToolbar() string {
+// quadToolbarKeys lists the header actions as key hints, marking the focused one.
+func (m Model) quadToolbarKeys() []keyHint {
 	actions := quadHeaderActions()
-	parts := make([]string, len(actions))
+	keys := make([]keyHint, len(actions))
 	for i, a := range actions {
-		text := a.key + " " + a.label
-		if m.headerFocus == i {
-			parts[i] = accentStyle.Render("‹" + text + "›")
-		} else {
-			parts[i] = text
-		}
+		keys[i] = keyHint{Key: a.key, Label: a.label, Focused: m.headerFocus == i}
 	}
-	return strings.Join(parts, "  •  ")
+	return keys
 }

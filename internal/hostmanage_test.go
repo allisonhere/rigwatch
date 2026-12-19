@@ -107,6 +107,104 @@ func TestEnsureIncludePreservesExistingConfig(t *testing.T) {
 	}
 }
 
+func TestEnsureIncludeWritesThroughSymlinkedConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// Dotfile managers keep the real config in a repository and link it in.
+	sshDir := filepath.Join(home, ".ssh")
+	dotfiles := filepath.Join(home, "dotfiles")
+	for _, dir := range []string{sshDir, dotfiles} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	realConfig := filepath.Join(dotfiles, "ssh_config")
+	if err := os.WriteFile(realConfig, []byte("Host existing\n    HostName 1.2.3.4\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(sshDir, "config")
+	if err := os.Symlink(realConfig, configPath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	if err := EnsureIncludeDirective(); err != nil {
+		t.Fatalf("EnsureIncludeDirective: %v", err)
+	}
+
+	info, err := os.Lstat(configPath)
+	if err != nil {
+		t.Fatalf("lstat config: %v", err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("~/.ssh/config was replaced by a regular file; the symlink must survive")
+	}
+	data, err := os.ReadFile(realConfig)
+	if err != nil {
+		t.Fatalf("read link target: %v", err)
+	}
+	if !strings.HasPrefix(string(data), "Include "+managedConfigName+"\n") {
+		t.Fatalf("include directive not written to the link target:\n%s", data)
+	}
+}
+
+func TestManagedIdentityFileOutsideSSHDirSurvivesRewrite(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	if err := SaveManagedHost(SSHHost{Name: "work", Hostname: "10.0.0.5", IdentityFile: "~/keys/id_work"}); err != nil {
+		t.Fatalf("SaveManagedHost(work): %v", err)
+	}
+	// Saving any other host rewrites the whole file from the parsed hosts,
+	// which carry the identity file as an absolute path.
+	if err := SaveManagedHost(SSHHost{Name: "other", Hostname: "10.0.0.6"}); err != nil {
+		t.Fatalf("SaveManagedHost(other): %v", err)
+	}
+
+	hosts, err := LoadManagedHosts()
+	if err != nil {
+		t.Fatalf("LoadManagedHosts: %v", err)
+	}
+	want := filepath.Join(home, "keys", "id_work")
+	for _, h := range hosts {
+		if h.Name == "work" {
+			if h.IdentityFile != want {
+				t.Fatalf("IdentityFile = %q after rewrite, want %q", h.IdentityFile, want)
+			}
+			return
+		}
+	}
+	t.Fatalf("host work missing after rewrite: %+v", hosts)
+}
+
+func TestManagedIdentityFileWithSpacesIsQuoted(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	if err := SaveManagedHost(SSHHost{Name: "box", Hostname: "10.0.0.5", IdentityFile: "~/my keys/id_ed25519"}); err != nil {
+		t.Fatalf("SaveManagedHost: %v", err)
+	}
+
+	// Unquoted, OpenSSH aborts on the line ("extra arguments at end of line"),
+	// and because the managed file is Include'd that breaks every ssh call.
+	data, err := os.ReadFile(filepath.Join(home, ".ssh", managedConfigName))
+	if err != nil {
+		t.Fatalf("read managed config: %v", err)
+	}
+	if !strings.Contains(string(data), "IdentityFile \"~/my keys/id_ed25519\"\n") {
+		t.Fatalf("identity file with spaces not quoted:\n%s", data)
+	}
+
+	hosts, err := LoadManagedHosts()
+	if err != nil {
+		t.Fatalf("LoadManagedHosts: %v", err)
+	}
+	want := filepath.Join(home, "my keys", "id_ed25519")
+	if len(hosts) != 1 || hosts[0].IdentityFile != want {
+		t.Fatalf("hosts = %+v, want IdentityFile %q", hosts, want)
+	}
+}
+
 func TestLoadAllHostsDedupesManaged(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
@@ -209,6 +307,46 @@ func TestManagedSSHConfigWorkflowEndToEnd(t *testing.T) {
 	}
 }
 
+func TestEnsureIncludeReplacesLinkToReadOnlyTarget(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// A config linked in from somewhere that cannot be written, as Home Manager
+	// does from the Nix store.
+	sshDir := filepath.Join(home, ".ssh")
+	store := filepath.Join(home, "store")
+	for _, dir := range []string{sshDir, store} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	realConfig := filepath.Join(store, "ssh_config")
+	if err := os.WriteFile(realConfig, []byte("Host existing\n    HostName 1.2.3.4\n"), 0400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realConfig, filepath.Join(sshDir, "config")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.Chmod(store, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(store, 0700) })
+
+	if err := EnsureIncludeDirective(); err != nil {
+		t.Fatalf("EnsureIncludeDirective failed on a read-only link target, so no managed host could be saved: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(sshDir, "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "Include "+managedConfigName) || !strings.Contains(string(data), "Host existing") {
+		t.Fatalf("config after fallback:\n%s", data)
+	}
+}
+
 func TestValidateHost(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -222,6 +360,14 @@ func TestValidateHost(t *testing.T) {
 		{"bad port", SSHHost{Name: "box", Port: "abc"}, true},
 		{"port out of range", SSHHost{Name: "box", Port: "70000"}, true},
 		{"empty port ok", SSHHost{Name: "box", Port: ""}, false},
+		{"space in hostname", SSHHost{Name: "box", Hostname: "my server"}, true},
+		{"space in user", SSHHost{Name: "box", User: "john smith"}, true},
+		// These parse back as a comment, a negated pattern, or an unbalanced quote.
+		{"comment name", SSHHost{Name: "#prod"}, true},
+		{"negated name", SSHHost{Name: "!prod"}, true},
+		{"comment user", SSHHost{Name: "box", User: "#root"}, true},
+		{"quote in identity file", SSHHost{Name: "box", IdentityFile: `~/.ssh/my"key`}, true},
+		{"hash inside name ok", SSHHost{Name: "box#1"}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

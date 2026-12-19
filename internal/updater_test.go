@@ -2,6 +2,22 @@ package internal
 
 import "testing"
 
+func TestFullVersionWithShortCommit(t *testing.T) {
+	previousVersion, previousCommit := Version, GitCommit
+	t.Cleanup(func() { Version, GitCommit = previousVersion, previousCommit })
+
+	// `git rev-parse --short HEAD` yields 7 characters by default.
+	Version, GitCommit = "dev", "abc1234"
+	if got := FullVersion(); got != "dev+abc1234" {
+		t.Fatalf("FullVersion() = %q, want dev+abc1234", got)
+	}
+
+	Version, GitCommit = "dev", "0123456789abcdef"
+	if got := FullVersion(); got != "dev+01234567" {
+		t.Fatalf("FullVersion() = %q, want dev+01234567", got)
+	}
+}
+
 func TestCompareVersions(t *testing.T) {
 	tests := []struct {
 		name    string

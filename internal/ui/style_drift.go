@@ -22,11 +22,18 @@ const (
 
 func driftStyle() Style {
 	return Style{
-		Name:  styleDrift,
-		Blurb: "flat editorial sections, thin gauges",
-		Panel: driftPanel,
-		Hero:  driftHero,
+		Name:    styleDrift,
+		Blurb:   "flat editorial sections, thin gauges",
+		Palette: marThemeName,
+		Panel: func(title, _, body string, width int, sev Severity) string {
+			return driftPanel(title, body, width, sev)
+		},
+		Tile: plainTile(driftPanel),
+		Hero: func(title string, info heroInfo, width, frame int) string {
+			return driftHero(title, info.subtitle(), width, frame)
+		},
 		Bar:   driftBar,
+		Trend: classicTrend,
 	}
 }
 
@@ -88,6 +95,7 @@ func driftHero(title, subtitle string, width, frame int) string {
 		b.WriteString("   " + accentStyle.Render("✦ "+activeToast))
 	}
 	b.WriteString("\n")
+	b.WriteString(renderHeroNotice())
 	b.WriteString(mutedStyle.Render(subtitle))
 	b.WriteString("\n")
 

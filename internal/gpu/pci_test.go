@@ -27,7 +27,7 @@ func fakeRun(lspci, probe string, smiOK bool) base.RunCmdFunc {
 				return "", errors.New("not found")
 			}
 			return lspci, nil
-		case pciProbeCommand:
+		case PCIProbeCommand:
 			return probe, nil
 		case "nvidia-smi -L":
 			if smiOK {

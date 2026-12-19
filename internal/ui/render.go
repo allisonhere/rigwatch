@@ -15,12 +15,23 @@ import (
 func (m Model) renderConnectingProgress() string {
 	var b strings.Builder
 
-	connectedCount := len(m.clients)
 	totalCount := len(m.selectedHosts)
-	subtitle := fmt.Sprintf("v%s  •  acquiring %d host signal(s)  •  %d/%d ready",
-		internal.ShortVersion(), totalCount, connectedCount, totalCount)
+	connectedCount := 0
+	for _, host := range m.selectedHosts {
+		if m.clients[host.Name] != nil {
+			connectedCount++
+		}
+	}
+	info := heroInfo{
+		Stats: []string{
+			"v" + internal.ShortVersion(),
+			fmt.Sprintf("acquiring %d host signal(s)", totalCount),
+			fmt.Sprintf("%d/%d ready", connectedCount, totalCount),
+		},
+		Keys: []keyHint{{Key: "q", Label: "abort"}},
+	}
 
-	b.WriteString(renderHeroHeader("RIGWATCH // CONNECTING", subtitle, m.width, m.animationFrame))
+	b.WriteString(renderHeroHeader("RIGWATCH // CONNECTING", info, m.width, m.animationFrame))
 	b.WriteString("\n\n")
 
 	maxNameLen := 0
@@ -54,7 +65,21 @@ func (m Model) renderConnectingProgress() string {
 
 	b.WriteString("\n")
 	b.WriteString(mutedStyle.Render("Press q to abort. Signal sweep is cosmetic; metric refresh remains on your configured interval."))
-	return b.String()
+	return clampToHeight(b.String(), m.height)
+}
+
+// dashboardKeys is the key row shared by the dashboard screens, after each
+// screen's own navigation keys.
+func dashboardKeys(nav ...keyHint) []keyHint {
+	return append(nav,
+		keyHint{Key: "c", Label: "add hosts"},
+		keyHint{Key: "v", Label: "modes"},
+		keyHint{Key: "e", Label: "timeline"},
+		keyHint{Key: "z", Label: "calm"},
+		keyHint{Key: "y", Label: "style"},
+		keyHint{Key: "?", Label: "help"},
+		keyHint{Key: "q", Label: "quit"},
+	)
 }
 
 // renderSingleHostTile renders one host as a single full-screen quad-style pane,
@@ -63,19 +88,22 @@ func (m Model) renderConnectingProgress() string {
 func (m Model) renderSingleHostTile(host internal.SSHHost, indicator string) string {
 	var b strings.Builder
 
-	navHint := ""
-	if len(m.selectedHosts) > 1 {
-		navHint = "  •  n next  •  t overview  •  g grid"
-	}
-	lastUpdate := m.lastUpdates[host.Name]
-	uptimeHint := ""
+	hero := heroInfo{Stats: []string{
+		"v" + internal.ShortVersion(),
+		"refreshed " + m.lastUpdates[host.Name].Format("15:04:05"),
+	}}
 	if info := m.sysInfos[host.Name]; info != nil && info.Uptime > 0 {
-		uptimeHint = "  •  up " + formatUptime(info.Uptime)
+		hero.Stats = append(hero.Stats, "up "+formatUptime(info.Uptime))
 	}
-	subtitle := fmt.Sprintf("v%s  •  refreshed %s%s  •  interval %s%s  •  s shell  •  c add hosts  •  v modes  •  e timeline  •  z calm  •  y style  •  ? help  •  q quit",
-		internal.ShortVersion(), lastUpdate.Format("15:04:05"), uptimeHint, formatInterval(m.updateInterval), navHint)
+	hero.Stats = append(hero.Stats, "interval "+formatInterval(m.updateInterval))
+	var nav []keyHint
+	if len(m.selectedHosts) > 1 {
+		nav = append(nav, keyHint{Key: "n", Label: "next"}, keyHint{Key: "t", Label: "overview"})
+	}
+	nav = append(nav, keyHint{Key: "g", Label: "grid"}, keyHint{Key: "s", Label: "shell"})
+	hero.Keys = dashboardKeys(nav...)
 
-	header := renderHeroHeader("RIGWATCH // "+host.Name+indicator, subtitle, m.width, m.animationFrame)
+	header := renderHeroHeader("RIGWATCH // "+host.Name+indicator, hero, m.width, m.animationFrame)
 	b.WriteString(header)
 	b.WriteString("\n\n")
 
@@ -93,9 +121,15 @@ func (m Model) renderSingleHostTile(host internal.SSHHost, indicator string) str
 func (m Model) renderOverview() string {
 	var b strings.Builder
 
-	subtitle := fmt.Sprintf("v%s  •  refreshed %s  •  interval %s  •  t per-host  •  g grid  •  c add hosts  •  v modes  •  e timeline  •  z calm  •  y style  •  ? help  •  q quit",
-		internal.ShortVersion(), time.Now().Format("15:04:05"), formatInterval(m.updateInterval))
-	b.WriteString(renderHeroHeader(fmt.Sprintf("COMMAND CENTER // %d HOSTS", len(m.selectedHosts)), subtitle, m.width, m.animationFrame))
+	hero := heroInfo{
+		Stats: []string{
+			"v" + internal.ShortVersion(),
+			"refreshed " + time.Now().Format("15:04:05"),
+			"interval " + formatInterval(m.updateInterval),
+		},
+		Keys: dashboardKeys(keyHint{Key: "t", Label: "per-host"}, keyHint{Key: "g", Label: "grid"}),
+	}
+	b.WriteString(renderHeroHeader(fmt.Sprintf("COMMAND CENTER // %d HOSTS", len(m.selectedHosts)), hero, m.width, m.animationFrame))
 	b.WriteString("\n\n")
 	b.WriteString(m.renderAlertsSummaryLine())
 	b.WriteString("\n")
@@ -109,7 +143,9 @@ func (m Model) renderOverview() string {
 		b.WriteString(joinPaneRows(cells, layout.Columns))
 	}
 
-	return b.String()
+	// More hosts than the terminal has rows for must lose the bottom cards, not
+	// the header: the terminal keeps the tail of an over-tall frame.
+	return clampToHeight(strings.TrimRight(b.String(), "\n"), m.height)
 }
 
 func (m Model) renderSingleHostOverview(host internal.SSHHost, width int) string {
@@ -119,18 +155,26 @@ func (m Model) renderSingleHostOverview(host internal.SSHHost, width int) string
 }
 
 func (m Model) renderSingleHostOverviewThemed(host internal.SSHHost, width int) string {
+	// A card is a host tile like any other: its frame carries the host's worst
+	// severity, so a wall of cards shows where the trouble is.
+	card := func(body string) string {
+		return activeStyle.Tile("◈ "+host.Name, m.hostTileMeta(host.Name), body, width, m.worstHostSeverity(host.Name), false)
+	}
 	sysInfo := m.sysInfos[host.Name]
 	if sysInfo == nil {
-		body := fmt.Sprintf("%s\n%s", mutedStyle.Render("awaiting telemetry"), renderSignalBar(width-4, m.animationFrame+len(host.Name)))
-		return renderPanel("◈ "+host.Name, body, width)
+		return card(fmt.Sprintf("%s\n%s", mutedStyle.Render("awaiting telemetry"), renderSignalBar(width-4, m.animationFrame+len(host.Name))))
 	}
 
 	var b strings.Builder
 	// Lead with the worst reading rendered large, so a wall of tiles is scannable
 	// without reading any of the small type.
-	if headline := m.renderHeadline(host.Name, sysInfo, width); headline != "" {
-		b.WriteString(headline)
+	if headline := m.renderHeadline(host.Name, sysInfo, width-2); headline != "" {
+		b.WriteString(indentBlock(headline))
 		b.WriteString("\n\n")
+	}
+	if activeStyle.Rich {
+		b.WriteString(richOverviewBody(sysInfo, width))
+		return card(b.String())
 	}
 
 	cpuUsage := sysInfo.CPU.Usage
@@ -177,20 +221,27 @@ func (m Model) renderSingleHostOverviewThemed(host internal.SSHHost, width int) 
 		b.WriteString(mutedStyle.Render("GPU   not detected"))
 	}
 
-	return renderPanel("◈ "+host.Name, b.String(), width)
+	return card(b.String())
 }
 
 func renderDashboardWithHistory(hostName string, info *internal.SystemInfo, history metricHistory, updateInterval time.Duration, lastUpdate time.Time, width, height int, multiHost bool, frame int) string {
 	var b strings.Builder
 
-	navHint := ""
+	var nav []keyHint
 	if multiHost {
-		navHint = "  •  n next  •  t overview  •  g grid"
+		nav = append(nav, keyHint{Key: "n", Label: "next"}, keyHint{Key: "t", Label: "overview"})
 	}
-	subtitle := fmt.Sprintf("v%s  •  refreshed %s  •  interval %s%s  •  s shell  •  c add hosts  •  v modes  •  e timeline  •  z calm  •  y style  •  ? help  •  q quit",
-		internal.ShortVersion(), lastUpdate.Format("15:04:05"), formatInterval(updateInterval), navHint)
+	nav = append(nav, keyHint{Key: "g", Label: "grid"}, keyHint{Key: "s", Label: "shell"})
+	hero := heroInfo{
+		Stats: []string{
+			"v" + internal.ShortVersion(),
+			"refreshed " + lastUpdate.Format("15:04:05"),
+			"interval " + formatInterval(updateInterval),
+		},
+		Keys: dashboardKeys(nav...),
+	}
 
-	header := renderHeroHeader("RIGWATCH // "+hostName, subtitle, width, frame)
+	header := renderHeroHeader("RIGWATCH // "+hostName, hero, width, frame)
 	b.WriteString(header)
 	b.WriteString("\n\n")
 
@@ -222,10 +273,54 @@ func clampToHeight(s string, height int) string {
 // the column-balanced count the compact quad layout uses.
 const extendedProcessRows = 9
 
+// stackPanels joins whole panels top to bottom within maxLines rows (0 = no
+// limit). A panel that does not fit is left out rather than cut through its
+// middle, and a shorter one further down may still take the space; the first
+// panel always stays, so a column is never empty.
+func stackPanels(panels []string, maxLines int) string {
+	if maxLines <= 0 {
+		return strings.Join(panels, "\n")
+	}
+	kept := make([]string, 0, len(panels))
+	used := 0
+	for i, panel := range panels {
+		height := countRenderedLines(panel)
+		if i > 0 && used+height > maxLines {
+			continue
+		}
+		kept = append(kept, panel)
+		used += height
+	}
+	return strings.Join(kept, "\n")
+}
+
 // renderMetricsGrid lays out the metric panels. When extended is true (single-
 // host view only) it also includes the swap, load-average, disk-I/O and fan
 // panels; when false the output is identical to the compact quad layout.
 func renderMetricsGrid(info *internal.SystemInfo, history metricHistory, width int, extended bool) string {
+	return renderMetricsGridFit(info, history, width, extended, 0)
+}
+
+// withStatusPanels adds the alert and insight panels to a column: each at its
+// head when it has something to report, and at its foot when it is only saying
+// that all is well, so good news never takes the best spot on the screen.
+func withStatusPanels(column []string, info *internal.SystemInfo, insights []Insight, width int) []string {
+	var lead, tail []string
+	place := func(panel string, hasNews bool) {
+		if hasNews {
+			lead = append(lead, panel)
+		} else {
+			tail = append(tail, panel)
+		}
+	}
+	place(renderAlertsSection(info, width), len(hostAlerts(info, activeThresholds)) > 0)
+	place(renderInsightsSection(insights, width), len(insights) > 0)
+	return append(append(lead, column...), tail...)
+}
+
+// renderMetricsGridFit is renderMetricsGrid confined to maxLines rows (0 = no
+// limit): each column keeps the panels that fit whole, most important first.
+func renderMetricsGridFit(info *internal.SystemInfo, history metricHistory, width int, extended bool, maxLines int) string {
 	cpu, gpus, ram := info.CPU, info.GPUs, info.RAM
 	disks, temps, network, processes := info.Disk, info.Temps, info.Network, info.Processes
 
@@ -240,31 +335,36 @@ func renderMetricsGrid(info *internal.SystemInfo, history metricHistory, width i
 			renderRAMSectionWithHistory(ram, history.RAM, cardWidth, extended),
 			renderTemperatureSection(temps, gpus, history.Temp, cardWidth),
 		}
-		right := []string{renderNetworkSection(network, history.Network, cardWidth)}
+		right := []string{renderNetworkSection(network, history, cardWidth, extended)}
 		if extended {
 			if len(gpus) > 0 {
-				middle = append([]string{middle[0], renderGPUProcessSection(info.GPUProcs, cardWidth)}, middle[1:]...)
+				middle = append(middle, renderGPUProcessSection(info.GPUProcs, cardWidth))
 			}
-			left = append([]string{renderAlertsSection(info, cardWidth), renderInsightsSection(history.Insights, cardWidth)}, left...)
-			left = append(left, renderDiskIOSection(info.DiskIO, cardWidth))
+			left = withStatusPanels(append(left, renderDiskIOSection(info.DiskIO, cardWidth)), info, history.Insights, cardWidth)
 			middle = append(middle, renderSwapSection(info.Swap, cardWidth))
-			right = append(right, renderLoadSection(info.Load, cardWidth), renderFanSection(info.Fans, history.Fans, cardWidth))
-		}
-		if extended {
-			right = append(right, renderProcessSectionWithRows(processes, cardWidth, extendedProcessRows))
+			right = append(right,
+				renderProcessSectionWithRows(processes, cardWidth, extendedProcessRows),
+				renderLoadSection(info.Load, cpu.Count, cardWidth),
+				renderFanSection(info.Fans, history.Fans, cardWidth))
 		} else {
 			right = append(right, renderProcessSection(processes, cardWidth))
 		}
-		return joinGridCells([]string{strings.Join(left, "\n"), strings.Join(middle, "\n"), strings.Join(right, "\n")}) + "\n"
+		return joinGridCells([]string{stackPanels(left, maxLines), stackPanels(middle, maxLines), stackPanels(right, maxLines)}) + "\n"
 	}
 
-	if width >= 104 {
+	// The graphical bodies carry their detail in bars rather than in long text
+	// rows, so they hold up in a narrower card and two columns fit sooner.
+	twoColumns := 104
+	if activeStyle.Rich {
+		twoColumns = 94
+	}
+	if width >= twoColumns {
 		cardWidth := clampInt((width-6)/2, 46, 68)
 		leftWidth := clampInt(cardWidth-2, 38, 120)
 		left := []string{
 			renderCPUSectionWithHistory(cpu, history.CPU, leftWidth, extended),
 			renderDiskSection(disks, leftWidth),
-			renderNetworkSection(network, history.Network, leftWidth),
+			renderNetworkSection(network, history, leftWidth, extended),
 		}
 		rightPrefixPanels := []string{
 			renderGPUSummarySectionWithHistory(gpus, history.GPU, history.VRAM, cardWidth, extended),
@@ -272,20 +372,22 @@ func renderMetricsGrid(info *internal.SystemInfo, history metricHistory, width i
 			renderTemperatureSection(temps, gpus, history.Temp, cardWidth),
 		}
 		if extended {
+			left = withStatusPanels(append(left, renderDiskIOSection(info.DiskIO, leftWidth)), info, history.Insights, leftWidth)
+			rightPrefixPanels = append(rightPrefixPanels, renderProcessSectionWithRows(processes, cardWidth, extendedProcessRows))
 			if len(gpus) > 0 {
-				rightPrefixPanels = append([]string{rightPrefixPanels[0], renderGPUProcessSection(info.GPUProcs, cardWidth)}, rightPrefixPanels[1:]...)
+				rightPrefixPanels = append(rightPrefixPanels, renderGPUProcessSection(info.GPUProcs, cardWidth))
 			}
-			left = append([]string{renderAlertsSection(info, leftWidth), renderInsightsSection(history.Insights, leftWidth)}, left...)
-			left = append(left, renderDiskIOSection(info.DiskIO, leftWidth))
-			rightPrefixPanels = append(rightPrefixPanels, renderSwapSection(info.Swap, cardWidth), renderLoadSection(info.Load, cardWidth), renderFanSection(info.Fans, history.Fans, cardWidth))
+			rightPrefixPanels = append(rightPrefixPanels, renderSwapSection(info.Swap, cardWidth), renderLoadSection(info.Load, cpu.Count, cardWidth), renderFanSection(info.Fans, history.Fans, cardWidth))
+			return lipgloss.JoinHorizontal(lipgloss.Top, stackPanels(left, maxLines), "    ", stackPanels(rightPrefixPanels, maxLines)) + "\n"
 		}
-		leftColumn := strings.Join(left, "\n")
-		rightPrefix := strings.Join(rightPrefixPanels, "\n")
-		processRows := max(1, countRenderedLines(leftColumn)-countRenderedLines(rightPrefix)-2)
-		if extended {
-			processRows = extendedProcessRows
+		leftColumn := stackPanels(left, maxLines)
+		rightPrefix := stackPanels(rightPrefixPanels, maxLines)
+		// The process list takes whatever the right column has left to match the
+		// left one's height, and is dropped when that is not even a header row.
+		rightColumn := rightPrefix
+		if processRows := countRenderedLines(leftColumn) - countRenderedLines(rightPrefix) - 2; processRows >= 1 || maxLines <= 0 {
+			rightColumn += "\n" + renderProcessSectionWithRows(processes, cardWidth, max(1, processRows))
 		}
-		rightColumn := rightPrefix + "\n" + renderProcessSectionWithRows(processes, cardWidth, processRows)
 		return lipgloss.JoinHorizontal(lipgloss.Top, leftColumn, "    ", rightColumn) + "\n"
 	}
 
@@ -296,25 +398,23 @@ func renderMetricsGrid(info *internal.SystemInfo, history metricHistory, width i
 		renderRAMSectionWithHistory(ram, history.RAM, cardWidth, extended),
 		renderTemperatureSection(temps, gpus, history.Temp, cardWidth),
 		renderDiskSection(disks, cardWidth),
-		renderNetworkSection(network, history.Network, cardWidth),
-	}
-	if extended {
-		if len(gpus) > 0 {
-			stack = append(stack[:2], append([]string{renderGPUProcessSection(info.GPUProcs, cardWidth)}, stack[2:]...)...)
-		}
-		stack = append([]string{renderAlertsSection(info, cardWidth), renderInsightsSection(history.Insights, cardWidth)}, stack...)
-		stack = append(stack,
-			renderSwapSection(info.Swap, cardWidth),
-			renderLoadSection(info.Load, cardWidth),
-			renderDiskIOSection(info.DiskIO, cardWidth),
-			renderFanSection(info.Fans, history.Fans, cardWidth))
+		renderNetworkSection(network, history, cardWidth, extended),
 	}
 	if extended {
 		stack = append(stack, renderProcessSectionWithRows(processes, cardWidth, extendedProcessRows))
+		if len(gpus) > 0 {
+			stack = append(stack, renderGPUProcessSection(info.GPUProcs, cardWidth))
+		}
+		stack = append(stack,
+			renderSwapSection(info.Swap, cardWidth),
+			renderLoadSection(info.Load, cpu.Count, cardWidth),
+			renderDiskIOSection(info.DiskIO, cardWidth),
+			renderFanSection(info.Fans, history.Fans, cardWidth))
+		stack = withStatusPanels(stack, info, history.Insights, cardWidth)
 	} else {
 		stack = append(stack, renderProcessSection(processes, cardWidth))
 	}
-	return strings.Join(stack, "\n") + "\n"
+	return stackPanels(stack, maxLines) + "\n"
 }
 
 func renderCPUSectionWithHistory(cpu internal.CPUInfo, history []float64, width int, extended bool) string {
@@ -335,6 +435,10 @@ func renderCPUSectionWithHistory(cpu internal.CPUInfo, history []float64, width 
 		parts = append(parts, fmt.Sprintf("%sc", cpu.Count))
 	}
 	cpuSev := severityFor(usagePercent, activeThresholds.CPUPct)
+	if activeStyle.Rich {
+		return renderPanelMeta("CPU LOAD", cpuMeta(cpu, width),
+			richCPUBody(cpu, usagePercent, cpuSev, history, width, extended), width, cpuSev)
+	}
 	parts = append(parts, severityStyle(cpuSev, accentStyle).Render(cpu.Usage))
 	b.WriteString(panelTextStyle.Render(strings.Join(parts, "  •  ")))
 	b.WriteString("\n")
@@ -412,6 +516,12 @@ func renderGPUSummarySectionWithHistory(gpus []internal.GPUInfo, gpuHistory []fl
 	if tempSev > panelSev {
 		panelSev = tempSev
 	}
+	if activeStyle.Rich {
+		panelWidth := clampInt(width, 42, 90)
+		totals := totalGPUs(gpus)
+		return renderPanelMeta("GPU", gpuMeta(gpus, totals, panelWidth),
+			richGPUBody(gpus, totals, gpuHistory, vramHistory, panelWidth, extended), panelWidth, panelSev)
+	}
 
 	var b strings.Builder
 	utilStr := severityStyle(utilSev, mutedStyle).Render(fmt.Sprintf("util %.0f%%", avgUtil))
@@ -430,10 +540,13 @@ func renderGPUSummarySectionWithHistory(gpus []internal.GPUInfo, gpuHistory []fl
 	// the compact grid keeps the GPU panel short so columns stay aligned.
 	if extended && totalPowerLimit > 0 {
 		powerPct := float64(totalPower) / float64(totalPowerLimit) * 100
+		// The bar gives up the readout's width; at full width the pair overran
+		// the panel and the wattage was cut off.
+		readout := fmt.Sprintf(" %d/%dW", totalPower, totalPowerLimit)
 		b.WriteString("\n")
 		b.WriteString(accentStyle.Render("PWR  "))
-		b.WriteString(renderNeonProgressBar(powerPct, barWidth))
-		b.WriteString(mutedStyle.Render(fmt.Sprintf(" %d/%dW", totalPower, totalPowerLimit)))
+		b.WriteString(renderNeonProgressBar(powerPct, max(8, barWidth-len(readout))))
+		b.WriteString(mutedStyle.Render(readout))
 	}
 	if extended {
 		if line := renderGPUClockLine(gpus, max(barWidth-22, 8)); line != "" {
@@ -460,6 +573,15 @@ func renderRAMSectionWithHistory(ram internal.RAMInfo, history []float64, width 
 	barWidth := metricBarWidth(width - 8)
 
 	ramSev := SevOK
+	if activeStyle.Rich && ram.Total > 0 {
+		ramSev = severityFor(ram.UsagePercent, activeThresholds.RAMPct)
+		body := richHero(fmt.Sprintf("%.1f%%", ram.UsagePercent), ramSev, ram.UsagePercent, activeThresholds.RAMPct,
+			fmt.Sprintf("%.1f / %.1f GB", usedGB, totalGB), width-2)
+		if len(history) > 1 {
+			body += "\n" + indentBlock(renderSparklineRows(history, width-4, graphRows(extended), activeThresholds.RAMPct))
+		}
+		return renderPanelMeta("RAM MATRIX", joinMeta(fmt.Sprintf("%.1f GB free", totalGB-usedGB)), body, width, ramSev)
+	}
 	if ram.Total > 0 {
 		ramSev = severityFor(ram.UsagePercent, activeThresholds.RAMPct)
 		line := fmt.Sprintf("%.1f GB / %.1f GB (%.1f%%)", usedGB, totalGB, ram.UsagePercent)
@@ -512,12 +634,20 @@ func renderDiskSection(disks []internal.DiskInfo, width int) string {
 		}
 	}
 
-	return renderPanelSev("DISK ARRAY", b.String(), width, panelSev)
+	meta := fmt.Sprintf("%d volumes", len(disks))
+	if len(disks) == 1 {
+		meta = "1 volume"
+	}
+	return renderPanelMeta("DISK ARRAY", joinMeta(meta), b.String(), width, panelSev)
 }
 
-func renderNetworkSection(network []internal.NetworkInfo, history []float64, width int) string {
+func renderNetworkSection(network []internal.NetworkInfo, history metricHistory, width int, extended bool) string {
 	if len(network) == 0 {
 		return renderPanel("NETWORK I/O", mutedStyle.Render("network telemetry warming up"), width)
+	}
+	if activeStyle.Rich {
+		return renderPanelMeta("NETWORK I/O", networkMeta(network),
+			richNetworkBody(network, history.NetRX, history.NetTX, width, extended), width, SevOK)
 	}
 
 	var b strings.Builder
@@ -547,6 +677,11 @@ func renderSwapSection(swap internal.SwapInfo, width int) string {
 		usedGB := float64(swap.Used) / 1024.0
 		totalGB := float64(swap.Total) / 1024.0
 		swapSev = severityFor(swap.UsagePercent, activeThresholds.SwapPct)
+		if activeStyle.Rich {
+			body := richHero(fmt.Sprintf("%.1f%%", swap.UsagePercent), swapSev, swap.UsagePercent, activeThresholds.SwapPct,
+				fmt.Sprintf("%.1f / %.1f GB", usedGB, totalGB), width-2)
+			return renderPanelSev("SWAP", body, width, swapSev)
+		}
 		line := fmt.Sprintf("%.1f GB / %.1f GB (%.1f%%)", usedGB, totalGB, swap.UsagePercent)
 		b.WriteString(severityStyle(swapSev, panelTextStyle).Render(line))
 		b.WriteString("\n")
@@ -557,7 +692,17 @@ func renderSwapSection(swap internal.SwapInfo, width int) string {
 	return renderPanelSev("SWAP", b.String(), width, swapSev)
 }
 
-func renderLoadSection(load internal.LoadInfo, width int) string {
+// renderLoadSection shows the load averages. cores is the host's CPU count as
+// reported ("32"); when it is known, styles with graphical bodies draw each
+// average as a share of the cores it could keep busy.
+func renderLoadSection(load internal.LoadInfo, cores string, width int) string {
+	if n, err := strconv.Atoi(strings.TrimSpace(cores)); err == nil && n > 0 && activeStyle.Rich {
+		meta := fmt.Sprintf("%d cores", n)
+		if load.Total > 0 {
+			meta = fmt.Sprintf("%d running · %d tasks", load.Running, load.Total)
+		}
+		return renderPanelMeta("LOAD AVG", joinMeta(meta), richLoadBody(load, n, width), width, SevOK)
+	}
 	var b strings.Builder
 	b.WriteString(mutedStyle.Render(fmt.Sprintf("%-7s %-7s %-7s", "1 MIN", "5 MIN", "15 MIN")))
 	b.WriteString("\n")
@@ -567,11 +712,13 @@ func renderLoadSection(load internal.LoadInfo, width int) string {
 		accentStyle.Render(fmt.Sprintf("%-7.2f", load.Load1)),
 		fmt.Sprintf("%.2f", load.Load5),
 		fmt.Sprintf("%.2f", load.Load15))
+	meta := ""
 	if load.Total > 0 {
+		meta = fmt.Sprintf("%d tasks", load.Total)
 		b.WriteString("\n")
 		b.WriteString(mutedStyle.Render(fmt.Sprintf("%d running / %d total tasks", load.Running, load.Total)))
 	}
-	return renderPanel("LOAD AVG", b.String(), width)
+	return renderPanelMeta("LOAD AVG", joinMeta(meta), b.String(), width, SevOK)
 }
 
 func renderDiskIOSection(diskIO []internal.DiskIOInfo, width int) string {
@@ -639,7 +786,11 @@ func renderFanSection(fans []internal.FanInfo, fanHistory map[string][]float64, 
 			accentStyle.Render(fmt.Sprintf("%4d RPM", fan.RPM)),
 			spark)
 	}
-	return renderPanel("FANS", b.String(), width)
+	meta := fmt.Sprintf("%d fans", len(fans))
+	if len(fans) == 1 {
+		meta = "1 fan"
+	}
+	return renderPanelMeta("FANS", joinMeta(meta), b.String(), width, SevOK)
 }
 
 func renderTemperatureSection(temps []internal.TemperatureInfo, gpus []internal.GPUInfo, history []float64, width int) string {
@@ -675,6 +826,10 @@ func renderTemperatureSection(temps []internal.TemperatureInfo, gpus []internal.
 	limit := min(len(rows), 5)
 	barWidth := clampInt(width-25, 4, 40)
 	panelSev := SevOK
+	hottest := 0.0
+	for _, row := range rows {
+		hottest = math.Max(hottest, row.celsius)
+	}
 	for i := 0; i < limit; i++ {
 		row := rows[i]
 		rawValue := fmt.Sprintf("%-6s", fmt.Sprintf("%.1f°C", row.celsius))
@@ -705,7 +860,7 @@ func renderTemperatureSection(temps []internal.TemperatureInfo, gpus []internal.
 		b.WriteString(renderLabeledTrend("TREND ", history, clampInt(width-9, 4, 40), 1, activeThresholds.TempC))
 	}
 
-	return renderPanelSev("TEMPERATURES", b.String(), width, panelSev)
+	return renderPanelMeta("TEMPERATURES", joinMeta(fmt.Sprintf("peak %.0f°C", hottest)), b.String(), width, panelSev)
 }
 
 func renderProcessSection(processes []internal.ProcessInfo, width int) string {
@@ -717,6 +872,15 @@ func renderProcessSectionWithRows(processes []internal.ProcessInfo, width int, m
 	var rows []string
 	if len(processes) == 0 {
 		rows = append(rows, mutedStyle.Render("process telemetry unavailable"))
+	} else if activeStyle.Rich {
+		rows = append(rows, mutedStyle.Render(fmt.Sprintf(" %-7s %-18s %5s %5s", "PID", "COMMAND", "CPU%", "MEM%")))
+		busiest := 0.0
+		for _, proc := range processes {
+			busiest = math.Max(busiest, proc.CPUPercent)
+		}
+		for _, proc := range processes[:min(len(processes), minRows-1)] {
+			rows = append(rows, richProcessRow(proc, busiest, width))
+		}
 	} else {
 		// Header row
 		rows = append(rows, mutedStyle.Render(fmt.Sprintf("%-7s %-18s %-5s %-5s", "PID", "COMMAND", "CPU%", "MEM%")))

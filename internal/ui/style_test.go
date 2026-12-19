@@ -21,18 +21,23 @@ func TestStyleRegistry(t *testing.T) {
 			t.Fatalf("style name %q empty or duplicated", s.Name)
 		}
 		seen[s.Name] = true
-		if s.Panel == nil || s.Hero == nil || s.Bar == nil {
+		if s.Panel == nil || s.Tile == nil || s.Hero == nil || s.Bar == nil || s.Trend == nil {
 			t.Fatalf("style %q has a nil renderer", s.Name)
 		}
+		if ThemeByName(s.Palette).Name != s.Palette {
+			t.Fatalf("style %q names a palette that does not exist: %q", s.Name, s.Palette)
+		}
 	}
-	if StyleByName("nope").Name != styleClassic {
-		t.Fatal("unknown style should fall back to classic")
+	if StyleByName("nope").Name != defaultStyleName {
+		t.Fatal("unknown style should fall back to the default")
 	}
-	if nextStyleName(styleClassic, 1) != styleDrift || nextStyleName(styleDrift, 1) != styleClassic {
-		t.Fatal("style cycling should wrap")
+	// Cycling visits every style once and comes back around.
+	name := defaultStyleName
+	for range BuiltInStyles() {
+		name = nextStyleName(name, 1)
 	}
-	if ThemeByName(marThemeName).Name != marThemeName {
-		t.Fatal("mar theme missing")
+	if name != defaultStyleName {
+		t.Fatalf("style cycling did not wrap, ended on %q", name)
 	}
 }
 
@@ -40,8 +45,8 @@ func TestSettingsNormalizeStyle(t *testing.T) {
 	s := DefaultSettings()
 	s.Style = "bogus"
 	s.normalize()
-	if s.Style != styleClassic {
-		t.Fatalf("style = %q, want classic", s.Style)
+	if s.Style != defaultStyleName {
+		t.Fatalf("style = %q, want %q", s.Style, defaultStyleName)
 	}
 }
 
@@ -50,20 +55,18 @@ func TestCycleStyleSavesAndSwapsPalette(t *testing.T) {
 	m := InitialModel(nil, time.Second)
 	m.settings = DefaultSettings()
 
-	m.cycleStyle()
-	if m.settings.Style != styleDrift || m.settings.DefaultTheme != marThemeName {
-		t.Fatalf("got %q/%q, want drift/mar", m.settings.Style, m.settings.DefaultTheme)
-	}
-	if loaded, err := LoadSettings(); err != nil || loaded.Style != styleDrift {
-		t.Fatalf("style not persisted: %v %q", err, loaded.Style)
+	// Each style brings its own palette along while the user is on a stock one.
+	for _, want := range []Style{classicStyle(), driftStyle(), auroraStyle()} {
+		m.cycleStyle()
+		if m.settings.Style != want.Name || m.settings.DefaultTheme != want.Palette {
+			t.Fatalf("got %q/%q, want %q/%q", m.settings.Style, m.settings.DefaultTheme, want.Name, want.Palette)
+		}
+		if loaded, err := LoadSettings(); err != nil || loaded.Style != want.Name {
+			t.Fatalf("style not persisted: %v %q", err, loaded.Style)
+		}
 	}
 	if m.styleToast == "" {
 		t.Fatal("no confirmation toast")
-	}
-
-	m.cycleStyle()
-	if m.settings.Style != styleClassic || m.settings.DefaultTheme != defaultThemeName {
-		t.Fatalf("got %q/%q, want classic/rigwatch", m.settings.Style, m.settings.DefaultTheme)
 	}
 
 	// A palette the user chose themselves is left alone.
@@ -126,7 +129,11 @@ func TestSettingsFormStyleSaves(t *testing.T) {
 	m := InitialModel(nil, time.Second)
 	m.settings = DefaultSettings()
 	(&m).openSettings()
-	m.settingsForm.styleIdx = 1
+	for i, name := range StyleNames() {
+		if name == styleDrift {
+			m.settingsForm.styleIdx = i
+		}
+	}
 	nm, _ := m.saveSettingsForm()
 	if nm.(Model).settings.Style != styleDrift {
 		t.Fatal("style not applied from settings form")

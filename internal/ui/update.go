@@ -12,11 +12,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// hostListFooterReserve is the number of rows View() appends beneath the host
-// list (selection summary, manage hint, version line). The list is sized to
-// leave this much room so toggling a selection never overflows the screen.
-const hostListFooterReserve = 3
-
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
@@ -64,8 +59,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updatePasswordPrompt(msg)
 		}
 
-		// Host-list management shortcuts (suppressed while typing a filter).
-		if m.screen == ScreenHostList && m.list.FilterState() != list.Filtering {
+		// While a host-list filter is being typed, every key belongs to it. The
+		// shortcuts below used to see them first, so typing "q" quit the program,
+		// space toggled a host instead of entering a space, and enter started
+		// connecting instead of applying the filter.
+		if m.screen == ScreenHostList && m.list.FilterState() == list.Filtering {
+			var cmd tea.Cmd
+			m.list, cmd = m.list.Update(msg)
+			return m, cmd
+		}
+
+		// Host-list management shortcuts.
+		if m.screen == ScreenHostList {
 			switch msg.String() {
 			case "a":
 				m.startAddForm()
@@ -105,11 +110,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch msg.String() {
 		case "?":
-			// Open help, except while typing a host-list filter where "?" is a
-			// literal character (let it fall through to the list).
-			if m.screen == ScreenHostList && m.list.FilterState() == list.Filtering {
-				break
-			}
 			m.helpVisible = true
 			return m, nil
 		case "q":
@@ -134,6 +134,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if !found {
 						m.selectedHosts = append(m.selectedHosts, host)
 					}
+					m.clampHostIndex()
 					m.updateListSelection()
 				}
 				// Space is fully handled here; don't let it fall through to the
@@ -271,14 +272,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		// Reserve room for the footer block View() appends below the list
-		// (selection summary + manage hint + version). Without this reserve,
-		// selecting the first host adds the "Selected (N): …" line and pushes
-		// the output one row past the screen, scrolling the whole view.
-		m.list.SetSize(msg.Width, msg.Height-hostListFooterReserve)
+		m.resizeHostList()
 
 	case ConnectedMsg:
+		redial := m.redialing[msg.hostName]
+		if !m.hostSelected(msg.hostName) {
+			// Deselected while the dial was in flight: nothing wants this
+			// connection, and keeping it would leave it open and unpolled.
+			delete(m.redialing, msg.hostName)
+			if msg.client != nil {
+				_ = msg.client.Close()
+			}
+			return m, nil
+		}
 		if msg.err != nil {
+			delete(m.redialing, msg.hostName)
+			if redial {
+				// A failed redial of a host that went dark: it stays on screen,
+				// marked offline, and the next poll tries again.
+				return m, nil
+			}
 			m.failedHosts[msg.hostName] = msg.err
 			// Drop a likely-bad password so re-selecting the host re-prompts.
 			delete(m.passwords, msg.hostName)
@@ -294,23 +307,46 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.screen = ScreenHostList
 				m.updateListSelection()
 			} else {
-				if m.currentHostIdx >= len(m.selectedHosts) {
-					m.currentHostIdx = len(m.selectedHosts) - 1
-				}
+				m.clampHostIndex()
+				// The host that just failed may have been the one the connecting
+				// screen was waiting on, with the others already reporting.
+				m.finishConnecting()
 			}
 			return m, nil
 		}
+		if old := m.clients[msg.hostName]; old != nil && old != msg.client {
+			if !redial {
+				// A second dial of a host that is already connected (cycling
+				// past it while the first dial was pending). The live
+				// connection may be mid-sample; keep it and drop the spare.
+				_ = msg.client.Close()
+				return m, nil
+			}
+			_ = old.Close()
+		}
 		m.clients[msg.hostName] = msg.client
+		// A redial stays marked until the new connection has been sampled.
+		// Clearing it here let the next poll redial again while that sample
+		// was still running, closing the connection under it, forever.
 
-		if m.screen == ScreenConnecting {
-			return m, m.gatherSysInfoForHost(msg.hostName)
+		// Sample the new host at once, and start the poll loop with the first
+		// connection. It used to start only when the connecting screen was left,
+		// so a first sample that failed was never retried and the screen hung.
+		cmds := []tea.Cmd{m.gatherSysInfoForHost(msg.hostName)}
+		if !m.polling {
+			m.polling = true
+			cmds = append(cmds, m.tick())
 		}
-
-		if m.screen == ScreenDashboard || m.screen == ScreenOverview || m.screen == ScreenQuad {
-			return m, m.gatherSysInfoForHost(msg.hostName)
-		}
+		return m, tea.Batch(cmds...)
 
 	case SystemInfoMsg:
+		// A sample from a connection that has since been closed (the host was
+		// deselected) or replaced (it was redialed) says nothing about the host
+		// as it is now, least of all that it failed.
+		if current := m.clients[msg.hostName]; current == nil || (msg.client != nil && msg.client != current) {
+			return m, nil
+		}
+		delete(m.redialing, msg.hostName)
 		if msg.err != nil {
 			m.recordFailure(msg.hostName, msg.err, time.Now())
 			return m, nil
@@ -327,24 +363,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.appendMetricHistory(msg.hostName, msg.info)
 		m.trackAlertOnsets(msg.hostName, msg.info)
 		m.recordInsights(msg.hostName, msg.info, now)
-
-		if m.screen == ScreenConnecting && len(m.selectedHosts) > 0 {
-			firstHost := m.selectedHosts[0]
-			if m.clients[firstHost.Name] != nil && m.sysInfos[firstHost.Name] != nil {
-				m.screen = m.postConnectScreen
-				if m.screen == ScreenHostList || m.screen == ScreenConnecting {
-					m.screen = ScreenDashboard
-				}
-				return m, m.tick()
-			}
-		}
+		m.finishConnecting()
 
 	case UpdateCheckMsg:
 		m.updateInfo = internal.UpdateInfo(msg)
 
 	case TickMsg:
-		// update every 10 seconds
-		return m, tea.Batch(m.gatherAllSysInfo(), m.tick())
+		poll := m.pollHosts()
+		return m, tea.Batch(poll, m.tick())
 
 	case AnimationTickMsg:
 		m.animationFrame++
@@ -482,6 +508,67 @@ func (m Model) spinnerActive() bool {
 	return false
 }
 
+// finishConnecting leaves the connecting screen once the lead host is reporting.
+func (m *Model) finishConnecting() {
+	if m.screen != ScreenConnecting || len(m.selectedHosts) == 0 {
+		return
+	}
+	lead := m.selectedHosts[0]
+	if m.clients[lead.Name] == nil || m.sysInfos[lead.Name] == nil {
+		return
+	}
+	m.screen = m.postConnectScreen
+	if m.screen == ScreenHostList || m.screen == ScreenConnecting {
+		m.screen = ScreenDashboard
+	}
+}
+
+// hostSelected reports whether the named host is in the current selection.
+func (m Model) hostSelected(name string) bool {
+	for _, host := range m.selectedHosts {
+		if host.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// clampHostIndex keeps the single-host view's index inside the selection after
+// hosts are removed from it.
+func (m *Model) clampHostIndex() {
+	m.currentHostIdx = clampInt(m.currentHostIdx, 0, max(0, len(m.selectedHosts)-1))
+}
+
+// pollHosts samples every reachable host and redials the unreachable ones. A
+// dropped connection never recovers on its own, and without the redial a host
+// that blipped once showed its last sample, as if live, for the rest of the
+// session.
+func (m *Model) pollHosts() tea.Cmd {
+	var cmds []tea.Cmd
+	for _, host := range m.selectedHosts {
+		client := m.clients[host.Name]
+		if client == nil {
+			continue // still dialing
+		}
+		if _, offline := m.hostOffline(host.Name); offline {
+			if !m.redialing[host.Name] {
+				if m.redialing == nil {
+					m.redialing = make(map[string]bool)
+				}
+				m.redialing[host.Name] = true
+				cmds = append(cmds, m.connectToHost(host))
+			}
+			continue
+		}
+		name := host.Name
+		cmds = append(cmds, func() tea.Msg {
+			info, err := internal.GatherSystemInfo(client)
+			return SystemInfoMsg{hostName: name, client: client, info: info, err: err}
+		})
+	}
+	return tea.Batch(cmds...)
+}
+
 func (m *Model) visibleQuadHostCount() int {
 	layout := paneLayout(m.width, m.height, len(m.selectedHosts), m.quadPage, m.gridTilesPerPage)
 	return max(0, layout.End-layout.Start)
@@ -548,7 +635,9 @@ func (m *Model) cycleFocusedHostTheme(delta int) {
 	if !ok {
 		return
 	}
-	current := m.themePrefs.ThemeNameForHost(host.Name)
+	// Step from the theme the tile is drawn in, which is the configured default
+	// when the host has none of its own.
+	current := m.baseThemeForHost(host.Name).Name
 	next := nextThemeName(current, delta)
 	m.themePrefs.SetHostTheme(host.Name, next)
 	if err := SaveThemePreferences(m.themePrefs); err != nil {
@@ -629,10 +718,15 @@ func (m *Model) appendMetricHistory(hostName string, info *internal.SystemInfo) 
 	history.Temp = appendClampedSample(history.Temp, maxTemp)
 
 	// Track network: total throughput normalized to 0-100 (ceiling ~125 MB/s ≈ 1 Gbps)
-	var totalRate float64
+	var totalRate, rxRate, txRate float64
 	for _, iface := range info.Network {
 		totalRate += float64(iface.RXBps + iface.TXBps)
+		rxRate += float64(iface.RXBps)
+		txRate += float64(iface.TXBps)
 	}
+	// Raw rates per direction feed the mirrored graph, which scales itself.
+	history.NetRX = appendClampedSample(history.NetRX, rxRate)
+	history.NetTX = appendClampedSample(history.NetTX, txRate)
 	networkPercent := 0.0
 	if totalRate > 0 {
 		maxRate := 125.0 * 1024 * 1024 // 125 MB/s

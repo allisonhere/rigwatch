@@ -5,25 +5,18 @@ import (
 	"strings"
 
 	"github.com/allisonhere/rigwatch/internal"
-	"github.com/charmbracelet/lipgloss"
 )
 
-func (m Model) renderUpdateNotification() string {
+// updateNotice is the header notice for an available update, or "".
+func (m Model) updateNotice() string {
 	if !m.updateInfo.Available {
 		return ""
 	}
-
-	updateStyle := lipgloss.NewStyle().
-		Foreground(warningColor).
-		Bold(true)
-
 	currentVer := m.updateInfo.CurrentVersion
 	if !strings.HasPrefix(currentVer, "v") {
 		currentVer = "v" + currentVer
 	}
-
-	return updateStyle.Render(fmt.Sprintf("\n\n⬆  Update available! %s → %s",
-		currentVer, m.updateInfo.LatestVersion))
+	return fmt.Sprintf("↑ Update available! %s → %s", currentVer, m.updateInfo.LatestVersion)
 }
 
 func (m Model) View() string {
@@ -33,12 +26,56 @@ func (m Model) View() string {
 	// render signature.
 	activeThresholds = m.settings.Thresholds
 	activeFrame = m.animationFrame
+
+	// The style, toast and notice are published for this frame only.
+	previousStyle := activeStyle
 	activeStyle = StyleByName(m.settings.Style)
-	activeToast = ""
 	if m.styleToast != "" && m.animationFrame < m.styleToastUntil {
 		activeToast = m.styleToast
 	}
+	// The update notice rides in the header. It used to be appended below the
+	// frame, which made a full-height screen two rows too tall, and the terminal
+	// keeps the tail of an over-tall frame: the header scrolled away.
+	activeNotice = m.updateNotice()
+	activeGraphRows = graphRowsFor(m.height)
+	previousLoad := activeLoad
+	activeLoad = m.fleetLoad()
+	defer func() {
+		activeStyle = previousStyle
+		activeToast, activeNotice = "", ""
+		activeGraphRows = 0
+		activeLoad = previousLoad
+	}()
 
+	// Everything outside a host tile draws in the default theme; tiles switch to
+	// their own inside it.
+	return renderWithTheme(m.chromeTheme(), m.renderScreen)
+}
+
+// fleetLoad is the mean CPU load of the selected hosts that are reporting, as
+// 0..1. With nothing reporting yet it sits at the middle.
+func (m Model) fleetLoad() float64 {
+	total, count := 0.0, 0
+	for _, host := range m.selectedHosts {
+		if info := m.sysInfos[host.Name]; info != nil {
+			total += info.CPU.UsagePercent
+			count++
+		}
+	}
+	if count == 0 {
+		return 0.5
+	}
+	return clamp01(total / float64(count) / 100)
+}
+
+// renderDialog puts a dialog panel under the screen header, so the connection
+// manager and password prompts belong to the same screen as everything else.
+func (m Model) renderDialog(crumb, panel string) string {
+	hero := renderHeroHeader("RIGWATCH // "+crumb, heroInfo{Stats: []string{"v" + internal.ShortVersion()}}, m.width, m.animationFrame)
+	return clampToHeight(hero+"\n\n"+panel, m.height)
+}
+
+func (m Model) renderScreen() string {
 	if m.helpVisible {
 		return m.renderHelp()
 	}
@@ -51,42 +88,19 @@ func (m Model) View() string {
 	case ScreenHostList:
 		switch m.manageMode {
 		case manageForm:
-			return m.renderHostForm()
+			return m.renderDialog("HOSTS", m.renderHostForm())
 		case manageConfirmDelete:
-			return m.renderDeleteConfirm()
+			return m.renderDialog("HOSTS", m.renderDeleteConfirm())
 		case manageHostKeyConfirm:
-			return m.renderHostKeyConfirm()
+			return m.renderDialog("HOSTS", m.renderHostKeyConfirm())
 		case managePassword:
-			return m.renderPasswordPrompt()
+			return m.renderDialog("HOSTS", m.renderPasswordPrompt())
 		case manageBusy:
-			return m.renderManageBusy()
+			return m.renderDialog("HOSTS", m.renderManageBusy())
 		case manageResult:
-			return m.renderManageResult()
+			return m.renderDialog("HOSTS", m.renderManageResult())
 		}
-
-		listView := m.list.View()
-		if len(m.failedHosts) > 0 {
-			failedDetails := make([]string, 0, len(m.failedHosts))
-			for hostName, err := range m.failedHosts {
-				failedDetails = append(failedDetails, fmt.Sprintf("%s (%v)", hostName, err))
-			}
-			warning := fmt.Sprintf("\n⚠ Failed to connect: %s", strings.Join(failedDetails, ", "))
-			listView += lipgloss.NewStyle().Foreground(lipgloss.Color("208")).Render(warning)
-		}
-		if len(m.selectedHosts) > 0 {
-			selectedNames := make([]string, len(m.selectedHosts))
-			for i, h := range m.selectedHosts {
-				selectedNames[i] = h.Name
-			}
-			footer := fmt.Sprintf("\nSelected (%d): %s", len(m.selectedHosts), strings.Join(selectedNames, ", "))
-			listView += lipgloss.NewStyle().Foreground(lipgloss.Color("10")).Render(footer)
-		}
-		manageHint := "\na add • e edit • d delete • i install key • o settings"
-		listView += lipgloss.NewStyle().Foreground(lipgloss.Color("240")).Render(manageHint)
-		versionFooter := fmt.Sprintf("\nv%s", internal.ShortVersion())
-		listView += lipgloss.NewStyle().Foreground(lipgloss.Color("240")).Render(versionFooter)
-		listView += m.renderUpdateNotification()
-		return listView
+		return m.renderHostList()
 
 	case ScreenConnecting:
 		return m.renderConnectingProgress()
@@ -103,16 +117,15 @@ func (m Model) View() string {
 			if len(m.selectedHosts) > 1 {
 				hostIndicator = fmt.Sprintf(" [%d/%d]", m.currentHostIdx+1, len(m.selectedHosts))
 			}
-			return m.renderSingleHostTile(currentHost, hostIndicator) + m.renderUpdateNotification()
+			return m.renderSingleHostTile(currentHost, hostIndicator)
 		}
 		return m.renderConnectingProgress()
 
 	case ScreenOverview:
-		overviewView := m.renderOverview()
-		return overviewView + m.renderUpdateNotification()
+		return m.renderOverview()
 
 	case ScreenQuad:
-		return m.renderQuad() + m.renderUpdateNotification()
+		return m.renderQuad()
 
 	case ScreenSettings:
 		return m.renderSettingsScreen()
@@ -121,7 +134,7 @@ func (m Model) View() string {
 		return m.renderTimeline()
 
 	case ScreenPasswordPrompt:
-		return m.renderConnectPasswordPrompt()
+		return m.renderDialog("CONNECT", m.renderConnectPasswordPrompt())
 	}
 
 	return ""

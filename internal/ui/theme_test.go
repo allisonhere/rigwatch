@@ -36,8 +36,8 @@ func TestThemeRegistryIncludesRigwatchAndUniqueNames(t *testing.T) {
 	if rigwatch.Ink != inkColor || rigwatch.Border != violetColor || rigwatch.Accent != cyanColor {
 		t.Fatalf("rigwatch theme should preserve current palette: %+v", rigwatch)
 	}
-	if got := ThemeByName("missing").Name; got != "rigwatch" {
-		t.Fatalf("unknown theme fallback = %q, want rigwatch", got)
+	if got := ThemeByName("missing").Name; got != defaultThemeName {
+		t.Fatalf("unknown theme fallback = %q, want %q", got, defaultThemeName)
 	}
 }
 
@@ -69,13 +69,13 @@ func TestThemePreferencesSaveLoadRoundTrip(t *testing.T) {
 	}
 }
 
-func TestThemePreferencesUnknownHostAndThemeFallbackToRigwatch(t *testing.T) {
+func TestThemePreferencesUnknownHostAndThemeFallBackToDefault(t *testing.T) {
 	prefs := ThemePreferences{Hosts: map[string]string{"box": "not-a-theme"}}
-	if got := prefs.ThemeNameForHost("missing"); got != "rigwatch" {
-		t.Fatalf("missing host theme = %q, want rigwatch", got)
+	if got := prefs.ThemeNameForHost("missing"); got != defaultThemeName {
+		t.Fatalf("missing host theme = %q, want %q", got, defaultThemeName)
 	}
-	if got := prefs.ThemeNameForHost("box"); got != "rigwatch" {
-		t.Fatalf("unknown saved theme fallback = %q, want rigwatch", got)
+	if got := prefs.ThemeNameForHost("box"); got != defaultThemeName {
+		t.Fatalf("unknown saved theme fallback = %q, want %q", got, defaultThemeName)
 	}
 }
 

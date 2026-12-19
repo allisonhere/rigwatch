@@ -10,6 +10,7 @@
     --ink: #f8fbff; --muted: #6f7a99; --violet: #7c3aff; --magenta: #ff4fc3;
     --cyan: #32d9ff; --green: #27ef9f; --amber: #ffa62b; --red: #ff3b6b;
     --panel-bg: #050711; --panel-dim: #202642; --gpu: #bc8cff; --title-bg: #15112b;
+    --accent: var(--magenta); --temp: var(--amber);
   }
   body { font-family:'SF Mono','JetBrains Mono','Fira Code','Cascadia Code','Menlo','Consolas',monospace;
     background:var(--panel-bg); color:var(--ink); max-width:1200px; margin:0 auto; padding:8px; font-size:13px; line-height:1.35; }
@@ -184,6 +185,8 @@ function lerp(a,b,t) {
 function fmtB(b) { if(!b) return '0B'; const u=['B','KB','MB','GB','TB']; let i=0,v=b; while(v>=1024&&i<u.length-1){v/=1024;i++} return v.toFixed(i>0?1:0)+u[i]; }
 function fmtR(b) { if(!b) return '0'; if(b>=1e9) return (b/1e9).toFixed(2)+'G'; if(b>=1e6) return (b/1e6).toFixed(1)+'M'; if(b>=1e3) return (b/1e3).toFixed(0)+'K'; return b.toFixed(0); }
 function sName(n) { if(!n) return '?'; return n.replace(/^(package|physical|core|cpu)\s+/i,'').trim().substring(0,10); }
+// Host, sensor, mount and process names come from the monitored machines: escape them before they reach innerHTML.
+function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 
 function hbar(metric, pct, glow) {
   const g = glow||heatGrad(metric, pct);
@@ -212,12 +215,12 @@ function nextPage() { if(currentPage<maxPages-1){currentPage++;renderAll();} }
 
 function pan(title, body) {
   const t='─'; const c=36;
-  return `<div class="pan"><div class="ptop">╭<span class="pt"> ${title} </span>${t.repeat(Math.max(1,c-title.length-2))}╮</div><div class="pbody">${body}</div><div class="pbot">╰${t.repeat(c)}╯</div></div>`;
+  return `<div class="pan"><div class="ptop">╭<span class="pt"> ${esc(title)} </span>${t.repeat(Math.max(1,c-title.length-2))}╮</div><div class="pbody">${body}</div><div class="pbot">╰${t.repeat(c)}╯</div></div>`;
 }
 
 /* ── GRID ── */
 function renderCard(snap) {
-  if(snap.error) return pan('◈ '+snap.name, `<span style="color:var(--red)">✗ ${snap.error}</span>`);
+  if(snap.error) return pan('◈ '+snap.name, `<span style="color:var(--red)">✗ ${esc(snap.error)}</span>`);
   const info=snap.info; if(!info) return pan('◈ '+snap.name, `<span style="color:var(--muted)">awaiting telemetry</span>`);
 
   let cpu=info.CPU||{}, ram=info.RAM||{}, gpus=info.GPUs||[], temps=info.Temps||[];
@@ -228,9 +231,9 @@ function renderCard(snap) {
   let b='';
 
   // CPU
-  b+=`<div class="sect">CPU LOAD</div><div class="mr"><span class="l">${cpu.Model?cpu.Model.replace(/\(R\)|\(TM\)|\(r\)|\(tm\)/g,'').replace(/  +/g,' ').substring(0,40):'Usage'}</span><span class="v">${cp.toFixed(1)}%</span></div>`;
+  b+=`<div class="sect">CPU LOAD</div><div class="mr"><span class="l">${cpu.Model?esc(cpu.Model.replace(/\(R\)|\(TM\)|\(r\)|\(tm\)/g,'').replace(/  +/g,' ').substring(0,40)):'Usage'}</span><span class="v">${cp.toFixed(1)}%</span></div>`;
   b+=hbar('cpu_pct', cp);
-  if(cpu.Count) b+=`<div class="mr" style="font-size:10px"><span class="l">${cpu.Count}c</span></div>`;
+  if(cpu.Count) b+=`<div class="mr" style="font-size:10px"><span class="l">${esc(cpu.Count)}c</span></div>`;
   if(hist.cpu&&hist.cpu.length>1) b+=`<div class="sect" style="margin-top:0">TREND</div>${spark(hist.cpu)}`;
   if(cpu.Cores&&cpu.Cores.length) b+=coreBars(cpu.Cores);
 
@@ -244,7 +247,7 @@ function renderCard(snap) {
     b+=`<div class="sect">GPU</div>`;
     for(const g of gpus) {
       let nm=g.Name||''; if(nm.length>30) nm=nm.substring(0,27)+'…';
-      b+=`<div class="gpu-sub"><div class="gn">${nm}</div><div class="gs">`;
+      b+=`<div class="gpu-sub"><div class="gn">${esc(nm)}</div><div class="gs">`;
       b+=`<span>Util <strong>${g.Utilization}%</strong></span>`;
       b+=`<span>VRAM ${(g.VRAMUsed/1024).toFixed(1)}/${(g.VRAMTotal/1024).toFixed(1)}G</span>`;
       b+=`<span>${g.Temperature}°C</span>`;
@@ -264,7 +267,7 @@ function renderCard(snap) {
       let p=Math.min(100,t.Celsius);
       let cls='cg'; const tt=th('temp_c');
       if(tt){ cls = p>=tt.crit?'cr':p>=tt.warn?'ca':'cg'; } else { cls = p>=70?'cr':p>=50?'ca':'cg'; }
-      b+=`<span class="chip ${cls}">${sName(t.Name)} ${t.Celsius.toFixed(1)}°C</span>`;
+      b+=`<span class="chip ${cls}">${esc(sName(t.Name))} ${t.Celsius.toFixed(1)}°C</span>`;
     }
     b+=`</div>`;
     let mx=Math.max(...temps.map(t=>t.Celsius));
@@ -277,7 +280,7 @@ function renderCard(snap) {
     b+=`<div class="sect">DISK ARRAY</div><table class="dt">`;
     for(const d of disks) {
       let dp=parseInt(d.UsagePercent)||0;
-      b+=`<tr><td>${d.MountPoint}</td><td>${d.Used}/${d.Size}</td><td><span class="chip ${dp>=70?'cr':dp>=50?'ca':'cg'}">${d.UsagePercent}</span></td></tr>`;
+      b+=`<tr><td>${esc(d.MountPoint)}</td><td>${esc(d.Used)}/${esc(d.Size)}</td><td><span class="chip ${dp>=70?'cr':dp>=50?'ca':'cg'}">${esc(d.UsagePercent)}</span></td></tr>`;
     }
     b+=`</table>`;
   }
@@ -287,7 +290,7 @@ function renderCard(snap) {
     b+=`<div class="sect">NETWORK I/O</div><div style="font-size:10px;color:var(--muted);display:flex;gap:8px;margin-bottom:2px">`;
     b+=`<span style="width:30px">IFACE</span><span>RX</span><span>TX</span></div>`;
     for(const n of nets) {
-      b+=`<div class="nr"><span style="width:30px">${n.Name}</span><span class="d">⬇${fmtR(n.RXBps)}</span><span class="d">⬆${fmtR(n.TXBps)}</span><span style="color:var(--muted);font-size:9px">${fmtB(n.RXBytes)}/${fmtB(n.TXBytes)}</span></div>`;
+      b+=`<div class="nr"><span style="width:30px">${esc(n.Name)}</span><span class="d">⬇${fmtR(n.RXBps)}</span><span class="d">⬆${fmtR(n.TXBps)}</span><span style="color:var(--muted);font-size:9px">${fmtB(n.RXBytes)}/${fmtB(n.TXBytes)}</span></div>`;
     }
     if(hist.network&&hist.network.length>1) b+=spark(hist.network,'var(--muted)');
   }
@@ -299,7 +302,7 @@ function renderCard(snap) {
     for(const p of procs) {
       if(n>=5) break; if(p.CPUPercent<0.1) continue;
       let c=p.Command||''; if(c.length>22) c=c.substring(0,19)+'…';
-      b+=`<tr><td>${c}</td><td>${p.CPUPercent.toFixed(1)}%</td><td>${p.MemPercent.toFixed(1)}%</td></tr>`; n++;
+      b+=`<tr><td>${esc(c)}</td><td>${p.CPUPercent.toFixed(1)}%</td><td>${p.MemPercent.toFixed(1)}%</td></tr>`; n++;
     }
     b+=`</table>`;
   }
@@ -309,28 +312,28 @@ function renderCard(snap) {
 
 /* ── QUAD ── */
 function renderQuad(snap) {
-  if(snap.error) return `<div class="qpane"><div class="qn">${snap.name}</div><div style="color:var(--red)">✗</div></div>`;
-  const info=snap.info; if(!info) return `<div class="qpane"><div class="qn">${snap.name}</div><div class="qm">awaiting</div></div>`;
+  if(snap.error) return `<div class="qpane"><div class="qn">${esc(snap.name)}</div><div style="color:var(--red)">✗</div></div>`;
+  const info=snap.info; if(!info) return `<div class="qpane"><div class="qn">${esc(snap.name)}</div><div class="qm">awaiting</div></div>`;
   let cpu=info.CPU||{}, ram=info.RAM||{}, gpus=info.GPUs||[], temps=info.Temps||[], nets=info.Network||[];
   let cp=cpu.UsagePercent||0, rp=ram.UsagePercent||0;
   let gl='',gb=''; if(gpus.length){let u=gpus.reduce((s,g)=>s+g.Utilization,0)/gpus.length; gl=`<div class="ql"><span class="qm">GPU</span><span class="qg">${u.toFixed(0)}%</span></div>`; gb=`<div class="qb"><div class="qf" style="width:${u}%;background:var(--gpu)"></div></div>`;}
   let tl=''; if(temps.length){let mx=Math.max(...temps.map(t=>t.Celsius)); tl=`<div class="ql"><span class="qm">TEMP</span><span style="color:var(--temp)">${mx.toFixed(1)}°C</span></div>`;}
   let nl=''; if(nets.length){let rx=nets.reduce((s,n)=>s+n.RXBps,0),tx=nets.reduce((s,n)=>s+n.TXBps,0); nl=`<div class="qn2">⬇${fmtR(rx)} ⬆${fmtR(tx)}</div>`;}
-  return `<div class="qpane"><div class="qn">${snap.name}</div><div class="ql"><span class="qm">CPU</span><span>${cp.toFixed(1)}%</span></div><div class="qb"><div class="qf" style="width:${cp}%;background:${heatGrad('cpu_pct', cp)}"></div></div><div class="ql"><span class="qm">RAM</span><span>${ram.Used?(ram.Used/1024).toFixed(0):'?'}/${ram.Total?(ram.Total/1024).toFixed(0):'?'}G</span></div><div class="qb"><div class="qf" style="width:${rp}%;background:${heatGrad('ram_pct', rp)}"></div></div>${gl}${gb}${tl}${nl}</div>`;
+  return `<div class="qpane"><div class="qn">${esc(snap.name)}</div><div class="ql"><span class="qm">CPU</span><span>${cp.toFixed(1)}%</span></div><div class="qb"><div class="qf" style="width:${cp}%;background:${heatGrad('cpu_pct', cp)}"></div></div><div class="ql"><span class="qm">RAM</span><span>${ram.Used?(ram.Used/1024).toFixed(0):'?'}/${ram.Total?(ram.Total/1024).toFixed(0):'?'}G</span></div><div class="qb"><div class="qf" style="width:${rp}%;background:${heatGrad('ram_pct', rp)}"></div></div>${gl}${gb}${tl}${nl}</div>`;
 }
 
 /* ── MOBILE ── */
 function renderMobile(snap) {
-  if(snap.error) return `<div class="mcard"><div class="mhdr"><span class="mn">${snap.name}</span><span style="color:var(--red)">✗</span></div><div style="color:var(--red);font-size:11px">${snap.error}</div></div>`;
-  const info=snap.info; if(!info) return `<div class="mcard"><div class="mhdr"><span class="mn">${snap.name}</span><span class="mt">connecting</span></div></div>`;
+  if(snap.error) return `<div class="mcard"><div class="mhdr"><span class="mn">${esc(snap.name)}</span><span style="color:var(--red)">✗</span></div><div style="color:var(--red);font-size:11px">${esc(snap.error)}</div></div>`;
+  const info=snap.info; if(!info) return `<div class="mcard"><div class="mhdr"><span class="mn">${esc(snap.name)}</span><span class="mt">connecting</span></div></div>`;
   let cpu=info.CPU||{}, ram=info.RAM||{}, gpus=info.GPUs||[], temps=info.Temps||[], nets=info.Network||[], disks=info.Disk||[];
   let cp=cpu.UsagePercent||0, rp=ram.UsagePercent||0;
-  let h=`<div class="mcard"><div class="mhdr"><span class="mn">${snap.name}</span><span class="mt">${snap.updated?new Date(snap.updated).toLocaleTimeString():''}</span></div>`;
+  let h=`<div class="mcard"><div class="mhdr"><span class="mn">${esc(snap.name)}</span><span class="mt">${snap.updated?new Date(snap.updated).toLocaleTimeString():''}</span></div>`;
   h+=`<div class="mr2"><span class="ml">CPU</span><span class="mv">${cp.toFixed(1)}%</span></div><div class="mb"><div class="mf" style="width:${cp}%;background:${heatGrad('cpu_pct', cp)}"></div></div>`;
   if(ram.Total){h+=`<div class="mr2"><span class="ml">RAM</span><span class="mv">${(ram.Used/1024).toFixed(1)}/${(ram.Total/1024).toFixed(1)}GB</span></div><div class="mb"><div class="mf" style="width:${rp}%;background:${heatGrad('ram_pct', rp)}"></div></div>`;}
-  if(gpus.length){h+=`<div class="ms">GPU</div><div class="mf2">`; for(const g of gpus){let nm=g.Name||'';if(nm.length>26)nm=nm.substring(0,23)+'…';h+=`<span>${nm}</span><span>${g.Utilization}%</span><span>${g.Temperature}°C</span>`;} h+=`</div>`;}
-  if(temps.length){h+=`<div class="ms">Temps</div><div class="mf2">`; for(const t of temps){let p=Math.min(100,t.Celsius);let cls='cg';const tt=th('temp_c');if(tt){cls=p>=tt.crit?'cr':p>=tt.warn?'ca':'cg';}else{cls=p>=70?'cr':p>=50?'ca':'cg';}h+=`<span class="mchip ${cls}">${sName(t.Name)} ${t.Celsius.toFixed(1)}°C</span>`;} h+=`</div>`;}
-  if(disks.length){let r=disks.find(d=>d.MountPoint==='/');if(r)h+=`<div class="mr2" style="font-size:10px"><span class="ml">Disk /</span><span>${r.Used}/${r.Size} (${r.UsagePercent})</span></div>`;}
+  if(gpus.length){h+=`<div class="ms">GPU</div><div class="mf2">`; for(const g of gpus){let nm=g.Name||'';if(nm.length>26)nm=nm.substring(0,23)+'…';h+=`<span>${esc(nm)}</span><span>${g.Utilization}%</span><span>${g.Temperature}°C</span>`;} h+=`</div>`;}
+  if(temps.length){h+=`<div class="ms">Temps</div><div class="mf2">`; for(const t of temps){let p=Math.min(100,t.Celsius);let cls='cg';const tt=th('temp_c');if(tt){cls=p>=tt.crit?'cr':p>=tt.warn?'ca':'cg';}else{cls=p>=70?'cr':p>=50?'ca':'cg';}h+=`<span class="mchip ${cls}">${esc(sName(t.Name))} ${t.Celsius.toFixed(1)}°C</span>`;} h+=`</div>`;}
+  if(disks.length){let r=disks.find(d=>d.MountPoint==='/');if(r)h+=`<div class="mr2" style="font-size:10px"><span class="ml">Disk /</span><span>${esc(r.Used)}/${esc(r.Size)} (${esc(r.UsagePercent)})</span></div>`;}
   if(nets.length){h+=`<div class="ms">Net</div><div class="mf2">`; for(const n of nets) h+=`<span style="font-size:10px">⬇${fmtR(n.RXBps)} ⬆${fmtR(n.TXBps)}</span>`; h+=`</div>`;}
   h+=`</div>`; return h;
 }
@@ -357,9 +360,9 @@ function renderAll() {
 function animateSignal() {
   const el=document.getElementById('signalBar');
   const chars=['▁','▂','▃','▄','▅','▆','▇','█','▇','▆','▅','▄','▃','▂'];
-  const theme=THEMES[themeIdx];
   let frame=0;
   setInterval(()=>{
+    const theme=THEMES[themeIdx]; // read every frame so the bar follows theme changes
     const peak=Math.sin(frame*0.08)*6+7;
     let html='';
     for(let i=0;i<30;i++){

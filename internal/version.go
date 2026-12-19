@@ -9,7 +9,11 @@ var (
 
 func FullVersion() string {
 	if Version == "dev" && GitCommit != "unknown" {
-		return "dev+" + GitCommit[:8]
+		commit := GitCommit
+		if len(commit) > 8 {
+			commit = commit[:8]
+		}
+		return "dev+" + commit
 	}
 	return Version
 }

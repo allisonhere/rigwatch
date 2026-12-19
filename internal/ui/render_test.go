@@ -133,7 +133,7 @@ func TestRenderSignalBarRespectsWidth(t *testing.T) {
 }
 
 func TestRenderHeroHeaderUsesLargeTerminalWidth(t *testing.T) {
-	got := renderHeroHeader("RIGWATCH", "status", 220, 0)
+	got := renderHeroHeader("RIGWATCH", heroInfo{Stats: []string{"status"}}, 220, 0)
 	lines := strings.Split(got, "\n")
 	if len(lines) < 3 {
 		t.Fatalf("expected title, subtitle, and signal line, got %q", got)
@@ -278,7 +278,7 @@ func TestRenderDiskSectionAlignsGraphColumns(t *testing.T) {
 
 func TestRenderNetworkSectionShowsRxTxRates(t *testing.T) {
 	network := []internal.NetworkInfo{{Name: "eth0", RXBps: 2 * 1024 * 1024, TXBps: 512 * 1024}}
-	got := renderNetworkSection(network, nil, 80)
+	got := renderNetworkSection(network, metricHistory{}, 80, false)
 	for _, want := range []string{"NETWORK I/O", "eth0", "2.0 MB/s", "512.0 KB/s", "IFACE", "RX", "TX"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("network section missing %q: %q", want, got)

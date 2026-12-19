@@ -41,6 +41,13 @@ var (
 		{pos: 0.50, red: 0xf5, green: 0xe8, blue: 0x42},
 		{pos: 1.00, red: 0xff, green: 0x3b, blue: 0x4b},
 	}
+	// spectrumRamp is the active palette's signature gradient (Theme.Spectrum).
+	spectrumRamp = []colorStop{
+		{pos: 0.00, red: 0x7c, green: 0x3a, blue: 0xff},
+		{pos: 0.33, red: 0xff, green: 0x4f, blue: 0xc3},
+		{pos: 0.67, red: 0x32, green: 0xd9, blue: 0xff},
+		{pos: 1.00, red: 0x27, green: 0xef, blue: 0x9f},
+	}
 )
 
 func clamp01(v float64) float64 {
@@ -64,35 +71,10 @@ func clampInt(v, minVal, maxVal int) int {
 }
 
 func lerpColor(t float64, ramp []colorStop) lipgloss.Color {
-	t = clamp01(t)
 	if len(ramp) == 0 {
 		return lipgloss.Color("15")
 	}
-	if len(ramp) == 1 || t <= ramp[0].pos {
-		return colorFromStop(ramp[0])
-	}
-
-	for i := 1; i < len(ramp); i++ {
-		if t <= ramp[i].pos {
-			prev := ramp[i-1]
-			next := ramp[i]
-			span := next.pos - prev.pos
-			if span <= 0 {
-				return colorFromStop(next)
-			}
-			frac := (t - prev.pos) / span
-			return lipgloss.Color(fmt.Sprintf("#%02x%02x%02x",
-				uint8(math.Round(prev.red+(next.red-prev.red)*frac)),
-				uint8(math.Round(prev.green+(next.green-prev.green)*frac)),
-				uint8(math.Round(prev.blue+(next.blue-prev.blue)*frac))))
-		}
-	}
-
-	return colorFromStop(ramp[len(ramp)-1])
-}
-
-func colorFromStop(stop colorStop) lipgloss.Color {
-	return lipgloss.Color(fmt.Sprintf("#%02x%02x%02x", uint8(stop.red), uint8(stop.green), uint8(stop.blue)))
+	return rampRGB(t, ramp).color()
 }
 
 func renderGradientText(text string, ramp []colorStop) string {
@@ -311,6 +293,10 @@ func renderSparklineThreshold(values []float64, width int, t Threshold) string {
 // vertical detail of the old block glyphs for double the horizontal detail, while
 // two rows keep all 8 levels and still double the horizontal detail.
 func renderSparklineRows(values []float64, width, rows int, t Threshold) string {
+	return activeStyle.Trend(values, width, rows, t)
+}
+
+func classicTrend(values []float64, width, rows int, t Threshold) string {
 	width = clampInt(width, 1, 120)
 	rows = clampInt(rows, 1, 4)
 	if len(values) == 0 {
@@ -438,7 +424,12 @@ func renderPanel(title string, body string, width int) string {
 // The interior is filled with the theme's panel background, which lifts the card
 // off the terminal background instead of leaving everything on one flat plane.
 func renderPanelSev(title string, body string, width int, sev Severity) string {
-	return activeStyle.Panel(title, body, width, sev)
+	return activeStyle.Panel(title, "", body, width, sev)
+}
+
+// renderPanelMeta is renderPanelSev with a short readout for the title bar.
+func renderPanelMeta(title, meta, body string, width int, sev Severity) string {
+	return activeStyle.Panel(title, meta, body, width, sev)
 }
 
 func classicPanel(title string, body string, width int, sev Severity) string {
@@ -492,8 +483,17 @@ func classicPanel(title string, body string, width int, sev Severity) string {
 	return b.String()
 }
 
-func renderHeroHeader(title string, subtitle string, width int, frame int) string {
-	return activeStyle.Hero(title, subtitle, width, frame)
+func renderHeroHeader(title string, info heroInfo, width int, frame int) string {
+	return activeStyle.Hero(title, info, width, frame)
+}
+
+// renderHeroNotice is the standing notice (an available update) as a prefix for
+// a text header's subtitle line, or "" when there is none.
+func renderHeroNotice() string {
+	if activeNotice == "" {
+		return ""
+	}
+	return warningStyle.Render(activeNotice) + mutedStyle.Render("  •  ")
 }
 
 func classicHero(title string, subtitle string, width int, frame int) string {
@@ -501,8 +501,12 @@ func classicHero(title string, subtitle string, width int, frame int) string {
 	contentWidth := width - 2
 	var b strings.Builder
 	b.WriteString(renderGradientText(title, coolRamp))
-	if subtitle != "" {
+	if activeToast != "" {
+		b.WriteString("   " + accentStyle.Render("✦ "+activeToast))
+	}
+	if subtitle != "" || activeNotice != "" {
 		b.WriteString("\n")
+		b.WriteString(renderHeroNotice())
 		b.WriteString(mutedStyle.Render(subtitle))
 	}
 	b.WriteString("\n")

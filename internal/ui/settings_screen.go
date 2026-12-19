@@ -275,8 +275,10 @@ func (m Model) renderSettingsScreen() string {
 	}
 
 	var b strings.Builder
-	subtitle := "↑/↓ move  •  ←/→ change option  •  type to edit  •  enter save  •  esc cancel"
-	b.WriteString(renderHeroHeader("RIGWATCH // SETTINGS", subtitle, m.width, m.animationFrame))
+	b.WriteString(renderHeroHeader("RIGWATCH // SETTINGS", heroInfo{Keys: []keyHint{
+		{Key: "↑/↓", Label: "move"}, {Key: "←/→", Label: "change option"}, {Key: "type", Label: "to edit"},
+		{Key: "enter", Label: "save"}, {Key: "esc", Label: "cancel"},
+	}}, m.width, m.animationFrame))
 	b.WriteString("\n\n")
 
 	focusStyle := lipgloss.NewStyle().Foreground(cyanColor).Bold(true)
@@ -288,52 +290,39 @@ func (m Model) renderSettingsScreen() string {
 		return marker + fmt.Sprintf("%-16s", text)
 	}
 
-	// Theme row (focus 0).
-	themeName := ThemeNames()[s.themeIdx]
-	b.WriteString(label("Default theme", s.focus == 0))
-	b.WriteString(accentStyle.Render("‹ " + themeName + " ›"))
-	b.WriteString("\n")
+	width := clampInt(m.width-2, 40, 84)
 
-	// Headline row (focus 1).
-	b.WriteString(label("Tile headline", s.focus == 1))
-	b.WriteString(accentStyle.Render("‹ " + HeadlineModes()[s.headlineIdx] + " ›"))
-	b.WriteString(mutedStyle.Render("  big alert reading per tile"))
-	b.WriteString("\n")
-
-	// Calm-mode row (focus 2).
+	// Theme (focus 0), headline (1), calm mode (2), style (3), then the interval
+	// (focus 4 / inputs[0]).
 	calmLabel := "off"
 	if s.calm {
 		calmLabel = "on"
 	}
-	b.WriteString(label("Calm mode", s.focus == 2))
-	b.WriteString(accentStyle.Render("‹ " + calmLabel + " ›"))
-	b.WriteString(mutedStyle.Render("  dim healthy hosts (z toggles)"))
+	display := []string{
+		label("Default theme", s.focus == 0) + accentStyle.Render("‹ "+ThemeNames()[s.themeIdx]+" ›"),
+		label("Tile headline", s.focus == 1) + accentStyle.Render("‹ "+HeadlineModes()[s.headlineIdx]+" ›") +
+			mutedStyle.Render("  big alert reading per tile"),
+		label("Calm mode", s.focus == 2) + accentStyle.Render("‹ "+calmLabel+" ›") +
+			mutedStyle.Render("  dim healthy hosts (z toggles)"),
+		label("Style", s.focus == 3) + accentStyle.Render("‹ "+StyleNames()[s.styleIdx]+" ›") +
+			mutedStyle.Render("  "+BuiltInStyles()[s.styleIdx].Blurb+" (y cycles)"),
+		label("Refresh interval", s.focus == settingsCyclerRows) + s.inputs[0].View() +
+			mutedStyle.Render(" sec (blank = default)"),
+	}
+	b.WriteString(renderPanel("DISPLAY", strings.Join(display, "\n"), width))
 	b.WriteString("\n")
 
-	// Style row (focus 3).
-	b.WriteString(label("Style", s.focus == 3))
-	b.WriteString(accentStyle.Render("‹ " + StyleNames()[s.styleIdx] + " ›"))
-	b.WriteString(mutedStyle.Render("  " + BuiltInStyles()[s.styleIdx].Blurb + " (y cycles)"))
-	b.WriteString("\n")
-
-	// Interval row (focus 4 / inputs[0]).
-	b.WriteString(label("Refresh interval", s.focus == settingsCyclerRows))
-	b.WriteString(s.inputs[0].View())
-	b.WriteString(mutedStyle.Render(" sec (blank = default)"))
-	b.WriteString("\n\n")
-
-	b.WriteString(mutedStyle.Render("  THRESHOLDS                warn     crit"))
-	b.WriteString("\n")
-	refs := thresholdRefs()
-	for i, ref := range refs {
+	// The column headings sit over the inputs they name: an input is seven
+	// columns plus its cursor cell, and two spaces separate the pair.
+	thresholds := []string{mutedStyle.Render(fmt.Sprintf("  %-16s%-10s%s", "blank = off", "warn", "crit"))}
+	for i, ref := range thresholdRefs() {
 		warnFocus := s.focus == settingsCyclerRows+1+i*2
 		critFocus := s.focus == settingsCyclerRows+2+i*2
-		b.WriteString(label(ref.label, warnFocus || critFocus))
-		b.WriteString(s.inputs[1+i*2].View())
-		b.WriteString("  ")
-		b.WriteString(s.inputs[2+i*2].View())
-		b.WriteString("\n")
+		thresholds = append(thresholds,
+			label(ref.label, warnFocus || critFocus)+s.inputs[1+i*2].View()+"  "+s.inputs[2+i*2].View())
 	}
+	b.WriteString(renderPanel("THRESHOLDS", strings.Join(thresholds, "\n"), width))
+	b.WriteString("\n")
 
 	if s.status != "" {
 		b.WriteString("\n")

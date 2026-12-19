@@ -103,7 +103,9 @@ func (m *Model) applyDisplayMode(mode displayMode) {
 
 func (m Model) renderModeMenu() string {
 	var b strings.Builder
-	b.WriteString(renderHeroHeader("RIGWATCH // DISPLAY MODE", "↑/↓ select  •  enter apply  •  esc cancel", m.width, m.animationFrame))
+	b.WriteString(renderHeroHeader("RIGWATCH // DISPLAY MODE", heroInfo{Keys: []keyHint{
+		{Key: "↑/↓", Label: "select"}, {Key: "enter", Label: "apply"}, {Key: "esc", Label: "cancel"},
+	}}, m.width, m.animationFrame))
 	b.WriteString("\n\n")
 
 	var body strings.Builder

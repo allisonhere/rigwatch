@@ -1,8 +1,12 @@
 package internal
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/allisonhere/rigwatch/internal/gpu"
 )
 
 func TestParseTopCPUUsageParsesAggregateAndCores(t *testing.T) {
@@ -133,7 +137,7 @@ func TestComputeNetworkRatesUsesCounterDelta(t *testing.T) {
 	prev := []NetworkInfo{{Name: "eth0", RXBytes: 1000, TXBytes: 2000}}
 	curr := []NetworkInfo{{Name: "eth0", RXBytes: 7000, TXBytes: 5000}}
 
-	got := computeNetworkRates(prev, curr, 3)
+	got := ComputeNetworkRates(prev, curr, 3)
 	if len(got) != 1 {
 		t.Fatalf("network rates = %#v, want one interface", got)
 	}
@@ -252,7 +256,10 @@ func TestAllowlistCoversExtendedSensorCommands(t *testing.T) {
 	cmds := []string{
 		"cat /proc/loadavg",
 		"cat /proc/diskstats",
-		"free -m | grep -i Swap:",
+		"env LC_ALL=C free -m | grep Mem:",
+		"env LC_ALL=C free -m | grep -i Swap:",
+		"env LC_ALL=C lscpu | grep -E 'Model name|CPU\\(s\\):'",
+		gpu.PCIProbeCommand,
 		"find -L /sys/class/hwmon -maxdepth 2 \\( -name 'fan*_input' -o -name 'fan*_label' \\) -exec grep -H . {} + 2>/dev/null || true",
 		"find -L /sys/class/hwmon -maxdepth 2 \\( -name 'temp*_input' -o -name 'temp*_label' \\) -exec grep -H . {} + 2>/dev/null || true",
 	}
@@ -329,7 +336,9 @@ func TestParseDFDedupesDevicesAndSkipsLoop(t *testing.T) {
 }
 
 func TestHumanKiBMatchesDfStyle(t *testing.T) {
-	cases := map[uint64]string{0: "0K", 500: "500K", 1024: "1.0M", 297000: "291M", 2097152: "2.0G", 998244352: "952G", 1572864: "1.5G"}
+	cases := map[uint64]string{0: "0K", 500: "500K", 1024: "1.0M", 297000: "291M", 2097152: "2.0G", 998244352: "952G", 1572864: "1.5G",
+		// Rounding up across a boundary: 9.96G and 1023.5M, as `numfmt --to=iec --round=up` prints them.
+		10444800: "10G", 1048064: "1.0G"}
 	for in, want := range cases {
 		if got := humanKiB(in); got != want {
 			t.Errorf("humanKiB(%d) = %s, want %s", in, got, want)
@@ -438,5 +447,139 @@ func TestParseDFSkipsContainerInjectedMounts(t *testing.T) {
 	got := parseDF(output)
 	if len(got) != 1 || got[0].Device != "overlay" || got[0].MountPoint != "/" {
 		t.Fatalf("disks = %+v, want only overlay on /", got)
+	}
+}
+
+// Captured from procps-ng 4.0.7, which prints the per-core rows two abreast.
+func TestParseTopCPUUsageReadsCoresPrintedTwoAbreast(t *testing.T) {
+	output := `%Cpu0  :  2.0 us,  0.0 sy,  0.0 ni, 98.0 id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st   %Cpu1  :  7.0 us,  3.0 sy,  0.0 ni, 90.0 id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st
+%Cpu2  : 50.0 us,  0.0 sy,  0.0 ni, 50.0 id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st   %Cpu3  : 20.0 us, 10.0 sy,  0.0 ni, 70.0 id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st
+MiB Mem :  56003.8 total,   5423.3 free,  43305.1 used,  10937.8 buff/cache       MiB Swap:  64202.0 total,  36458.8 free,  27743.1 used.`
+
+	aggregate, cores := parseTopCPUUsage(output)
+	want := []CPUCoreInfo{{0, 2}, {1, 10}, {2, 50}, {3, 30}}
+	if len(cores) != len(want) {
+		t.Fatalf("cores = %#v, want %#v", cores, want)
+	}
+	for i := range want {
+		if cores[i] != want[i] {
+			t.Errorf("core %d = %#v, want %#v", i, cores[i], want[i])
+		}
+	}
+	if aggregate != 23 {
+		t.Errorf("aggregate = %.1f, want 23.0 (mean over all four cores)", aggregate)
+	}
+}
+
+// top pads to five columns, so an idle core prints "ni,100.0 id" with no space.
+func TestParseTopCPUUsageKeepsFullyIdleCore(t *testing.T) {
+	output := `%Cpu0  : 50.0 us,  0.0 sy,  0.0 ni, 50.0 id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st
+%Cpu1  :  0.0 us,  0.0 sy,  0.0 ni,100.0 id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st`
+
+	aggregate, cores := parseTopCPUUsage(output)
+	if len(cores) != 2 || cores[1].Index != 1 || cores[1].UsagePercent != 0 {
+		t.Fatalf("cores = %#v, want the idle core kept at 0%%", cores)
+	}
+	if aggregate != 25 {
+		t.Fatalf("aggregate = %.1f, want 25.0 (idle core counted)", aggregate)
+	}
+}
+
+func TestParseThermalZonesScalesSubZeroMillidegrees(t *testing.T) {
+	output := `/sys/class/thermal/thermal_zone0/type:soc_thermal
+/sys/class/thermal/thermal_zone0/temp:-5000`
+	got := parseThermalZones(output)
+	if len(got) != 1 || got[0].Celsius != -5 {
+		t.Fatalf("zones = %+v, want soc_thermal at -5 °C", got)
+	}
+}
+
+// localClientWithStub returns a local (no SSH) client whose PATH resolves name
+// to the given sh script, so a collector can be run against canned tool output.
+func localClientWithStub(t *testing.T, name, script string) *SSHClient {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	client, err := NewSSHClient(SSHHost{Name: "localhost", Hostname: "localhost", Local: true})
+	if err != nil {
+		t.Fatalf("NewSSHClient(localhost) returned error: %v", err)
+	}
+	return client
+}
+
+// printScript is an sh script that prints output verbatim.
+func printScript(output string) string {
+	return "cat <<'STUB_OUTPUT'\n" + output + "\nSTUB_OUTPUT"
+}
+
+// lscpu run as root on a QEMU guest: the DMI "BIOS Model name" follows the real one.
+func TestGetCPUInfoIgnoresBIOSModelName(t *testing.T) {
+	client := localClientWithStub(t, "lscpu", printScript(`Architecture:            x86_64
+CPU(s):                  4
+  On-line CPU(s) list:   0-3
+Vendor ID:               GenuineIntel
+  BIOS Vendor ID:        QEMU
+  Model name:            Intel Xeon Processor (Skylake, IBRS)
+    BIOS Model name:     pc-i440fx-7.2  CPU @ 2.0GHz
+    BIOS CPU family:     1
+    CPU family:          6
+NUMA:
+  NUMA node(s):          1
+  NUMA node0 CPU(s):     0-3`))
+
+	info, err := getCPUInfo(client, "%Cpu0  :  4.0 us,  1.0 sy,  0.0 ni, 95.0 id")
+	if err != nil {
+		t.Fatalf("getCPUInfo returned error: %v", err)
+	}
+	if info.Model != "Intel Xeon Processor (Skylake, IBRS)" || info.Count != "4" {
+		t.Fatalf("model = %q count = %q, want the CPU model and 4", info.Model, info.Count)
+	}
+}
+
+// An LXC guest on a ZFS dataset mounts nothing from /dev/.
+func TestGetDiskInfoWithoutDevFilesystemsIsNotAnError(t *testing.T) {
+	client := localClientWithStub(t, "df", printScript(`Filesystem                   1024-blocks    Used Available Capacity Mounted on
+rpool/data/subvol-101-disk-0     8388608 1482752   6905856      18% /
+none                                 492       4       488       1% /dev
+tmpfs                           16384000       0  16384000       0% /dev/shm`))
+
+	disks, err := getDiskInfo(client)
+	if err != nil {
+		t.Fatalf("getDiskInfo returned error: %v", err)
+	}
+	if len(disks) != 0 {
+		t.Fatalf("disks = %+v, want none", disks)
+	}
+}
+
+// free and lscpu translate their row labels; the stubs answer the way a zh_CN
+// or fr session would unless the collector pins LC_ALL=C.
+func TestCollectorsReadLabelsOnNonEnglishHosts(t *testing.T) {
+	t.Setenv("LC_ALL", "")
+
+	client := localClientWithStub(t, "free", `mem=内存： swap=交换：
+if [ "$LC_ALL" = C ]; then mem=Mem: swap=Swap:; fi
+echo "               total        used        free      shared  buff/cache   available"
+echo "$mem          64000       16000       40000         100        8000       48000"
+echo "$swap          8192        2048        6144"`)
+	ram, err := getRAMInfo(client)
+	if err != nil || ram.Total != 64000 || ram.Used != 16000 || ram.UsagePercent != 25 {
+		t.Fatalf("ram = %+v, err = %v, want 16000/64000 MB", ram, err)
+	}
+	swap, err := getSwapInfo(client)
+	if err != nil || swap.Total != 8192 || swap.Used != 2048 {
+		t.Fatalf("swap = %+v, err = %v, want 2048/8192 MB", swap, err)
+	}
+
+	client = localClientWithStub(t, "lscpu", `count="Processeur(s) :" model="Nom de modèle :"
+if [ "$LC_ALL" = C ]; then count="CPU(s):" model="Model name:"; fi
+echo "$count                  8"
+echo "  $model            AMD Ryzen 7 5800X 8-Core Processor"`)
+	cpu, err := getCPUInfo(client, "%Cpu0  :  4.0 us,  1.0 sy,  0.0 ni, 95.0 id")
+	if err != nil || cpu.Model != "AMD Ryzen 7 5800X 8-Core Processor" || cpu.Count != "8" {
+		t.Fatalf("cpu = %+v, err = %v, want model and count read", cpu, err)
 	}
 }

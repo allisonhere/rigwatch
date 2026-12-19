@@ -56,21 +56,6 @@ func (m Model) connectNewHosts() tea.Cmd {
 	return nil
 }
 
-func (m Model) gatherAllSysInfo() tea.Cmd {
-	var cmds []tea.Cmd
-	for _, host := range m.selectedHosts {
-		h := host
-		client := m.clients[h.Name]
-		if client != nil {
-			cmds = append(cmds, func() tea.Msg {
-				info, err := internal.GatherSystemInfo(client)
-				return SystemInfoMsg{hostName: h.Name, info: info, err: err}
-			})
-		}
-	}
-	return tea.Batch(cmds...)
-}
-
 func (m Model) gatherSysInfoForHost(hostName string) tea.Cmd {
 	client := m.clients[hostName]
 	if client == nil {
@@ -78,7 +63,7 @@ func (m Model) gatherSysInfoForHost(hostName string) tea.Cmd {
 	}
 	return func() tea.Msg {
 		info, err := internal.GatherSystemInfo(client)
-		return SystemInfoMsg{hostName: hostName, info: info, err: err}
+		return SystemInfoMsg{hostName: hostName, client: client, info: info, err: err}
 	}
 }
 

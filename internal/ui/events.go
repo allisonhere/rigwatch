@@ -154,6 +154,17 @@ type eventState struct {
 	offline  time.Time // when the host was declared unreachable; zero if reachable
 }
 
+// hostOffline reports whether host has been declared unreachable, and since
+// when. Its last sample is still on screen, so everything drawn for it must say
+// that it is stale.
+func (m Model) hostOffline(host string) (time.Time, bool) {
+	st := m.eventStates[host]
+	if st == nil || st.offline.IsZero() {
+		return time.Time{}, false
+	}
+	return st.offline, true
+}
+
 func (m *Model) hostEventState(host string) *eventState {
 	if m.eventStates == nil {
 		m.eventStates = map[string]*eventState{}
@@ -380,8 +391,13 @@ func (m Model) renderTimeline() string {
 	if m.timelineHost != "" {
 		filter = m.timelineHost
 	}
-	subtitle := fmt.Sprintf("showing %s  •  ↑/↓ scroll  •  pgup/pgdn page  •  f filter host  •  e or esc back  •  q back", filter)
-	b.WriteString(renderHeroHeader("RIGWATCH // TIMELINE", subtitle, m.width, m.animationFrame))
+	b.WriteString(renderHeroHeader("RIGWATCH // TIMELINE", heroInfo{
+		Stats: []string{"showing " + filter},
+		Keys: []keyHint{
+			{Key: "↑/↓", Label: "scroll"}, {Key: "pgup/pgdn", Label: "page"}, {Key: "f", Label: "filter host"},
+			{Key: "e", Label: "or esc back"}, {Key: "q", Label: "back"},
+		},
+	}, m.width, m.animationFrame))
 	b.WriteString("\n\n")
 
 	events := m.timelineEvents()

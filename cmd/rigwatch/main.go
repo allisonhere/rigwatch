@@ -22,6 +22,30 @@ func validateInterval(seconds float64) time.Duration {
 	return time.Duration(seconds * float64(time.Second))
 }
 
+// parseArgs parses flags wherever they appear among args and returns the
+// positional arguments. FlagSet.Parse alone stops at the first positional
+// argument, which turned the documented `rigwatch myHost --web` into a lookup
+// of a host named "--web".
+func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
+	var positional []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		rest := fs.Args()
+		if len(rest) == 0 {
+			return positional, nil
+		}
+		// Parse stopped either after a "--" terminator, which makes everything
+		// left positional, or at the first positional argument.
+		if consumed := len(args) - len(rest); consumed > 0 && args[consumed-1] == "--" {
+			return append(positional, rest...), nil
+		}
+		positional = append(positional, rest[0])
+		args = rest[1:]
+	}
+}
+
 func main() {
 	var showVersion bool
 	var webMode bool
@@ -54,9 +78,11 @@ func main() {
 	flag.IntVar(&webPort, "port", 8080, "")
 	flag.StringVar(&webBind, "b", "127.0.0.1", "")
 	flag.StringVar(&webBind, "bind", "127.0.0.1", "")
-	flag.Parse()
 
-	requestedHosts := flag.Args()
+	requestedHosts, err := parseArgs(flag.CommandLine, os.Args[1:])
+	if err != nil {
+		os.Exit(2)
+	}
 
 	if showVersion {
 		fmt.Printf("rigwatch version %s\n", internal.FullVersion())

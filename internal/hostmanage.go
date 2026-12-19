@@ -220,7 +220,12 @@ func serializeHost(h SSHHost) string {
 		fmt.Fprintf(&b, "    Port %s\n", h.Port)
 	}
 	if h.IdentityFile != "" {
-		fmt.Fprintf(&b, "    IdentityFile %s\n", h.IdentityFile)
+		// OpenSSH rejects the whole config over an unquoted value with spaces.
+		if strings.ContainsAny(h.IdentityFile, " \t") {
+			fmt.Fprintf(&b, "    IdentityFile \"%s\"\n", h.IdentityFile)
+		} else {
+			fmt.Fprintf(&b, "    IdentityFile %s\n", h.IdentityFile)
+		}
 	}
 	if h.PasswordAuth {
 		fmt.Fprintf(&b, "    PreferredAuthentications password\n")
@@ -237,6 +242,28 @@ func ValidateHost(h SSHHost) error {
 	if strings.ContainsAny(name, " \t/\\") {
 		return fmt.Errorf("host name must not contain whitespace or slashes")
 	}
+	// The config parser reads a leading # as a comment and a leading ! as a
+	// negated pattern, so such a host would vanish on the next load and take its
+	// settings to the host above it.
+	if strings.HasPrefix(name, "#") || strings.HasPrefix(name, "!") {
+		return fmt.Errorf("host name must not start with '#' or '!'")
+	}
+	for _, field := range []struct{ label, value string }{
+		{"host name", name}, {"hostname", h.Hostname}, {"user", h.User}, {"identity file", h.IdentityFile},
+	} {
+		value := strings.TrimSpace(field.value)
+		if strings.HasPrefix(value, "#") || strings.Contains(value, `"`) {
+			return fmt.Errorf("%s must not start with # or contain a double quote", field.label)
+		}
+	}
+	// Written out unquoted, either of these would make OpenSSH reject the whole
+	// managed config, and with it every ssh invocation that includes it.
+	if strings.ContainsAny(strings.TrimSpace(h.Hostname), " \t") {
+		return fmt.Errorf("hostname must not contain whitespace")
+	}
+	if strings.ContainsAny(strings.TrimSpace(h.User), " \t") {
+		return fmt.Errorf("user must not contain whitespace")
+	}
 	if h.Port != "" {
 		port, err := strconv.Atoi(h.Port)
 		if err != nil || port < 1 || port > 65535 {
@@ -249,8 +276,19 @@ func ValidateHost(h SSHHost) error {
 // writeFileAtomic writes data to path via a temp file in the same directory
 // followed by a rename, so readers never see a partially written file.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".rigwatch-*")
+	// Write through a symlink (dotfile managers link ~/.ssh/config into a
+	// repository) rather than replacing the link itself with a regular file.
+	link := path
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".rigwatch-*")
+	if err != nil && path != link {
+		// The link points somewhere that cannot be written (a Nix store, say).
+		// Replacing the link is the only way left to save anything at all.
+		path = link
+		tmp, err = os.CreateTemp(filepath.Dir(path), ".rigwatch-*")
+	}
 	if err != nil {
 		return err
 	}
